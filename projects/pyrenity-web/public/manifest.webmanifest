@@ -1,0 +1,10 @@
+{
+  "name": "pyrenity",
+  "short_name": "pyrenity",
+  "description": "A calm, cozy fireplace to watch, build and tend.",
+  "start_url": "./",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#0b0705",
+  "theme_color": "#120a06"
+}

@@ -1,0 +1,22 @@
+[package]
+name = "pyrenity-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "pyrenity"
+path = "src/main.rs"
+
+[dependencies]
+cpal = "0.16"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+png = "0.18"
+pollster = "1"
+pyrenity-app = { workspace = true }
+winit = "0.30"
+
+[lints]
+workspace = true

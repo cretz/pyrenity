@@ -1,0 +1,24 @@
+[package]
+name = "pyrenity-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pyrenity-app = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+console_error_panic_hook = "0.1"
+# Exact: must match the wasm-bindgen CLI that scripts/build-wasm.mjs installs.
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["HtmlCanvasElement", "Performance", "Window"] }
+wgpu = { workspace = true }
+
+[lints]
+workspace = true

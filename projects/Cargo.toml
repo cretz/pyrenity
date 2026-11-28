@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = ["pyrenity-sim", "pyrenity-app", "pyrenity-native", "pyrenity-web"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/cretz/pyrenity"
+publish = false
+
+[workspace.dependencies]
+bytemuck = { version = "1.25", features = ["derive"] }
+glam = "0.34"
+# No gles: WebGPU in the browser and native backends only.
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "wgsl", "webgpu", "dx12", "metal", "vulkan"] }
+pyrenity-app = { path = "pyrenity-app" }
+pyrenity-sim = { path = "pyrenity-sim" }
+
+[workspace.lints.clippy]
+too_many_arguments = "allow"
+
+# Release only, native and wasm alike.
+[profile.release]
+panic = "abort"
+
+# The browser build, optimized as one whole program for tablets.
+[profile.web]
+inherits = "release"
+lto = true
+codegen-units = 1

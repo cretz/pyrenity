@@ -1,0 +1,17 @@
+[package]
+name = "pyrenity-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytemuck = { workspace = true }
+fontdue = "0.9"
+glam = { workspace = true }
+pyrenity-sim = { workspace = true }
+wgpu = { workspace = true }
+
+[lints]
+workspace = true
