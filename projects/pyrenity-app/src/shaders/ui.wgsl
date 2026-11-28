@@ -232,6 +232,16 @@ fn icon(id: u32, p: vec2<f32>) -> f32 {
             let rings = min(min(abs(sd_circle(p - vec2<f32>(-0.38, 0.35), 0.15)), abs(sd_circle(p - vec2<f32>(0.38, 0.35), 0.15))), abs(sd_circle(p - vec2<f32>(0.0, -0.3), 0.15))) - 0.05;
             return max(min(min(a, b), c), -rings);
         }
+        // A question mark.
+        case 23u: {
+            var hook = abs(length(p - vec2<f32>(0.0, -0.3)) - 0.36) - 0.1;
+            if p.y > -0.3 && p.x < 0.0 {
+                hook = 1.0;
+            }
+            let stem = sd_segment(p, vec2<f32>(0.0, 0.06), vec2<f32>(0.0, 0.3)) - 0.1;
+            let dot = sd_circle(p - vec2<f32>(0.0, 0.62), 0.12);
+            return min(min(hook, stem), dot);
+        }
         // Check mark.
         default: {
             let a = sd_segment(p, vec2<f32>(-0.55, 0.0), vec2<f32>(-0.15, 0.45));

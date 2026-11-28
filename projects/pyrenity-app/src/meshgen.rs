@@ -47,6 +47,14 @@ pub mod mat {
     pub const TREE: f32 = 18.0;
     /// Rough bark.
     pub const BARK: f32 = 19.0;
+    /// Beach sand, pale and rippled.
+    pub const SAND: f32 = 20.0;
+    /// The sea at night: dark, moving, with a path of moonlight.
+    pub const SEA: f32 = 21.0;
+    /// Driftwood: silvered and smooth.
+    pub const DRIFT: f32 = 22.0;
+    /// Big dressed stone blocks, for a castle.
+    pub const ASHLAR: f32 = 23.0;
 }
 
 #[derive(Default)]
@@ -856,9 +864,10 @@ pub fn tinder(
     rot: glam::Quat,
     burnt: f32,
     seed: u32,
+    scale: f32,
 ) {
     use pyrenity_sim::tinder::TinderKind as K;
-    let s = kind.size();
+    let s = kind.size() * scale;
     let dark = (1.0 - burnt * 0.9).max(0.05);
     match kind {
         K::Paper => m.blob(
@@ -932,7 +941,9 @@ pub fn tinder(
 pub fn scene(site: pyrenity_sim::site::Site) -> Mesh {
     match site {
         pyrenity_sim::site::Site::Hearth => room(),
-        pyrenity_sim::site::Site::Campfire => campfire(),
+        pyrenity_sim::site::Site::Castle => crate::castle::hall(),
+        pyrenity_sim::site::Site::Campfire => outdoors(false),
+        pyrenity_sim::site::Site::Beach => outdoors(true),
     }
 }
 
@@ -940,13 +951,17 @@ pub fn scene(site: pyrenity_sim::site::Site) -> Mesh {
 pub fn woodpile(site: pyrenity_sim::site::Site) -> Vec3 {
     match site {
         pyrenity_sim::site::Site::Hearth => BASKET,
-        pyrenity_sim::site::Site::Campfire => Vec3::new(1.3, -0.06, -0.15),
+        pyrenity_sim::site::Site::Castle => Vec3::new(2.1, -0.12, 0.5),
+        pyrenity_sim::site::Site::Campfire | pyrenity_sim::site::Site::Beach => {
+            Vec3::new(1.3, -0.06, -0.15)
+        }
     }
 }
 
-/// A clearing at night: a ring of stones on bare ground, a log to sit on, a stump, dark
-/// trees all around and the stars above.
-pub fn campfire() -> Mesh {
+/// Outdoors at night: a ring of stones on bare ground in a clearing (a log to sit on, a
+/// stump, dark trees all around), or on the sand by the sea (driftwood, the water and a
+/// far headland). The stars above.
+pub fn outdoors(beach: bool) -> Mesh {
     use pyrenity_sim::rng::hash01;
     use pyrenity_sim::site::{BED_CENTER, RING_RADIUS};
     let mut m = Mesh::default();
@@ -965,11 +980,22 @@ pub fn campfire() -> Mesh {
             } else {
                 0.0
             };
+            // The beach slopes gently down to the water, behind the fire.
+            let shore = if beach {
+                ((-(z + 0.2) - 2.0) * 0.08).max(0.0)
+            } else {
+                0.0
+            };
             m.vert(
-                Vec3::new(x, roll - 0.0005, z),
+                Vec3::new(
+                    x,
+                    roll * if beach { 0.4 } else { 1.0 } - shore - 0.0005
+                        + pyrenity_sim::site::Site::Campfire.ground_y(x, z),
+                    z,
+                ),
                 Vec3::Y,
                 Vec2::new(x, z),
-                mat::GROUND,
+                if beach { mat::SAND } else { mat::GROUND },
                 0.0,
             );
         }
@@ -1004,6 +1030,11 @@ pub fn campfire() -> Mesh {
             v.mat = mat::STONE;
         }
     }
+    if beach {
+        beach_things(&mut m);
+        sky(&mut m);
+        return m;
+    }
     // A fallen log to sit on, to the left, and a stump to the right.
     m.rod(
         Vec3::new(-1.55, 0.13, -0.75),
@@ -1034,7 +1065,55 @@ pub fn campfire() -> Mesh {
             m.cone(p + Vec3::Y * y, wt, h * 0.42, 9, mat::TREE);
         }
     }
-    // The sky: a dome of night, with stars.
+    sky(&mut m);
+    m
+}
+
+/// Driftwood to sit on, the sea behind the fire with a far headland.
+fn beach_things(m: &mut Mesh) {
+    m.rod(
+        Vec3::new(-1.6, 0.1, -0.55),
+        Vec3::new(-1.05, 0.12, 0.5),
+        0.11,
+        12,
+        mat::DRIFT,
+    );
+    m.rod(
+        Vec3::new(1.2, 0.06, 0.7),
+        Vec3::new(1.75, 0.08, -0.1),
+        0.07,
+        10,
+        mat::DRIFT,
+    );
+    // The sea: a wide plane out to the horizon, the shore line along its edge.
+    let base = m.verts.len() as u32;
+    let (near, far) = (-5.6f32, -60.0f32);
+    for (x, z) in [(-60.0, near), (60.0, near), (60.0, far), (-60.0, far)] {
+        m.vert(
+            Vec3::new(x, -0.3, z),
+            Vec3::Y,
+            Vec2::new(x, z),
+            mat::SEA,
+            0.0,
+        );
+    }
+    m.indices
+        .extend_from_slice(&[base, base + 2, base + 1, base, base + 3, base + 2]);
+    // A headland far off, dark against the sky.
+    for k in 0..7 {
+        let x = -26.0 + k as f32 * 3.2;
+        m.cone(
+            Vec3::new(x, -0.3, -45.0 + k as f32 * 1.5),
+            5.0,
+            2.5 + (k % 3) as f32,
+            10,
+            mat::TREE,
+        );
+    }
+}
+
+/// The sky: a dome of night, with stars and the moon.
+fn sky(m: &mut Mesh) {
     let rings = 12u32;
     let segs = 32u32;
     let base = m.verts.len() as u32;
@@ -1053,5 +1132,4 @@ pub fn campfire() -> Mesh {
             m.indices.extend_from_slice(&[a, a + 1, b + 1, a, b + 1, b]);
         }
     }
-    m
 }

@@ -34,6 +34,8 @@ pub enum Command {
     AddTinder {
         kind: TinderKind,
         pos: Vec3,
+        /// 1 is the usual size.
+        scale: f32,
     },
     /// Tosses a photo or note onto the fire: it is let go at `at`, held as `rot`, and
     /// falls and drapes from there.
@@ -127,6 +129,19 @@ pub enum Command {
     SetSite {
         site: crate::site::Site,
     },
+    /// Stops or starts burning (a fire being built does not burn yet).
+    Pause {
+        on: bool,
+    },
+    /// An unseen prop to lean sticks on while building (where a teepee's sticks meet).
+    Prop {
+        at: Vec3,
+        radius: f32,
+    },
+    /// Photos, notes and treats at real speed, or at the fire's time scale.
+    TreatsRealTime {
+        on: bool,
+    },
     /// Brings a dying or dead fire back: a fire starter and paper tucked under the wood,
     /// lit, and a puff of air on the coals.
     Revive,
@@ -179,10 +194,11 @@ impl World {
                 log.rot = *rot;
                 self.logs.push(log);
             }
-            Command::AddTinder { kind, pos } => {
+            Command::AddTinder { kind, pos, scale } => {
                 let id = self.take_id();
                 let seed = self.rng.next_u64() as u32;
-                self.tinder.push(Tinder::new(id, *kind, *pos, seed));
+                self.tinder
+                    .push(Tinder::sized(id, *kind, *pos, seed, *scale));
             }
             Command::AddSheet {
                 kind,
@@ -334,6 +350,15 @@ impl World {
             Command::TimeScale { scale } => self.settings.time_scale = scale.clamp(0.0, 600.0),
             Command::AutoTend { on } => self.settings.auto_tend = *on,
             Command::Revive => self.revive(),
+            Command::Pause { on } => {
+                self.settings.paused = *on;
+                // Lit: what held sticks up while building lets go.
+                if !*on {
+                    self.props.clear();
+                }
+            }
+            Command::Prop { at, radius } => self.props.push((*at, *radius)),
+            Command::TreatsRealTime { on } => self.settings.treats_real_time = *on,
         }
         Ok(())
     }

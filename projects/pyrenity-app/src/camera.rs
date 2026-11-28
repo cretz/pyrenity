@@ -43,7 +43,23 @@ impl Camera {
     pub fn seat(site: pyrenity_sim::site::Site, aspect: f32) -> Camera {
         match site {
             pyrenity_sim::site::Site::Hearth => Camera::rug(aspect),
-            pyrenity_sim::site::Site::Campfire => {
+            pyrenity_sim::site::Site::Castle => {
+                // Further back: the great fireplace and its stone hood fill the view.
+                let tall = ((1.0 - aspect) / 0.5).clamp(0.0, 1.0);
+                let target = Vec3::new(0.0, 0.85 - 0.3 * tall, -0.2);
+                let fov = 40f32.to_radians();
+                let half_w = 1.6 - 0.75 * tall;
+                let half_h: f32 = 1.05;
+                let need_v = half_h / (fov * 0.5).tan();
+                let need_h = half_w / ((fov * 0.5).tan() * aspect);
+                let dir = Vec3::new(0.0, 0.1 + 0.1 * tall, 1.0).normalize();
+                Camera {
+                    eye: target + dir * need_v.max(need_h).clamp(2.0, 6.0),
+                    target,
+                    fov_y: fov,
+                }
+            }
+            pyrenity_sim::site::Site::Campfire | pyrenity_sim::site::Site::Beach => {
                 // On the ground, a little back from the stones, the whole ring in view.
                 let tall = ((1.0 - aspect) / 0.5).clamp(0.0, 1.0);
                 let target = Vec3::new(0.0, 0.3 - 0.08 * tall, -0.215);
@@ -156,7 +172,7 @@ impl Rig {
 /// Keeps the eye in the room, or inside the firebox's opening, never in brick or plaster.
 fn keep_out_of_walls(mut eye: Vec3, site: pyrenity_sim::site::Site) -> Vec3 {
     use pyrenity_sim::hearth::*;
-    if site == pyrenity_sim::site::Site::Campfire {
+    if site.outdoors() {
         // Outdoors: above the ground and not off into the trees.
         eye.y = eye.y.max(0.06);
         let flat = Vec3::new(eye.x, 0.0, eye.z + 0.215);
@@ -171,16 +187,22 @@ fn keep_out_of_walls(mut eye: Vec3, site: pyrenity_sim::site::Site) -> Vec3 {
     eye.y = eye.y.clamp(ROOM_FLOOR + 0.08, 2.55);
     eye.z = eye.z.min(4.8);
     // Beside the chimney breast, the room goes back to the wall.
-    if eye.x.abs() > 1.06 {
+    let breast = if site == pyrenity_sim::site::Site::Castle {
+        1.9
+    } else {
+        1.06
+    };
+    if eye.x.abs() > breast {
         eye.z = eye.z.max(crate::meshgen::WALL_Z + 0.06);
         return eye;
     }
+    let fb = site.firebox().unwrap_or(Firebox::HEARTH);
     if eye.z < 0.04 {
         // Behind the face of the chimney breast: only inside the firebox.
         let m = 0.05;
-        eye.z = eye.z.max(-DEPTH + m);
-        eye.y = eye.y.clamp(m, OPENING_H - m);
-        let hw = half_width_at(eye.z.min(0.0)) - m;
+        eye.z = eye.z.max(-fb.depth + m);
+        eye.y = eye.y.clamp(m, fb.opening_h - m);
+        let hw = fb.half_width_at(eye.z.min(0.0)) - m;
         eye.x = eye.x.clamp(-hw, hw);
     }
     eye

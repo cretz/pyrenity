@@ -11,7 +11,7 @@ use crate::log::{Cell, Log, Shape};
 use crate::wood::Wood;
 
 const MAGIC: &[u8; 4] = b"PYR1";
-const VERSION: u16 = 3;
+const VERSION: u16 = 4;
 
 struct Writer(Vec<u8>);
 
@@ -158,6 +158,11 @@ impl World {
         }
         // Version 3: where the fire is.
         w.u8(self.site.index() as u8);
+        // Version 4: tinder sizes, and treats at real speed.
+        for t in &self.tinder {
+            w.f32(t.scale);
+        }
+        w.u8(self.settings.treats_real_time as u8);
         w.0
     }
 
@@ -267,6 +272,17 @@ impl World {
         if version >= 3 {
             let site = crate::site::Site::from_index(r.u8()? as u32).unwrap_or_default();
             world.set_site(site);
+        }
+        if version >= 4 {
+            for t in &mut world.tinder {
+                let scale = r.f32()?.clamp(0.4, 3.0);
+                let (fuel, flame) = (t.fuel / t.fuel0, t.flame);
+                *t = crate::tinder::Tinder::sized(t.id, t.kind, t.pos, t.seed, scale);
+                t.fuel = t.fuel0 * fuel;
+                t.flame = flame;
+                t.burnt = 1.0 - fuel;
+            }
+            world.settings.treats_real_time = r.u8()? != 0;
         }
         Ok(world)
     }

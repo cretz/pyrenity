@@ -72,6 +72,16 @@ enum Timbre {
     Celesta,
     Pizz,
     Harp,
+    /// A warm, breathing hum.
+    Hum,
+    Flute,
+    Clarinet,
+    Oboe,
+    Glock,
+    /// Tubular chimes.
+    Chime,
+    /// Sleigh bells.
+    Sleigh,
 }
 
 const TABLE: usize = 2048;
@@ -118,6 +128,8 @@ struct Voice {
     string: Vec<f32>,
     pos: usize,
     damp: f32,
+    /// Which mood it belongs to (for that mood's loudness).
+    layer: usize,
 }
 
 /// Simple room reverb: four combs into two all-passes.
@@ -174,7 +186,7 @@ struct Song {
     counter: &'static [Note],
     chords: &'static [[i8; 4]],
     /// The lead's instrument for each time through, and how the chords are played.
-    leads: [Timbre; 2],
+    leads: [Timbre; 4],
     counter_timbre: Timbre,
     accomp: Accomp,
     /// Transposition, semitones.
@@ -445,10 +457,15 @@ const SONGS: [Song; 3] = [
         lead: SILENT_LEAD,
         counter: SILENT_COUNTER,
         chords: SILENT_CHORDS,
-        leads: [Timbre::Strings, Timbre::Horn],
+        leads: [
+            Timbre::Flute,
+            Timbre::Strings,
+            Timbre::Clarinet,
+            Timbre::Horn,
+        ],
         counter_timbre: Timbre::Celesta,
         accomp: Accomp::Sustain,
-        key: 0,
+        key: 2,
     },
     Song {
         eighths_per_min: 210.0,
@@ -456,8 +473,8 @@ const SONGS: [Song; 3] = [
         lead: DECK_LEAD,
         counter: DECK_COUNTER,
         chords: DECK_CHORDS,
-        leads: [Timbre::Celesta, Timbre::Strings],
-        counter_timbre: Timbre::Horn,
+        leads: [Timbre::Glock, Timbre::Oboe, Timbre::Strings, Timbre::Flute],
+        counter_timbre: Timbre::Clarinet,
         accomp: Accomp::Pizz,
         key: 2,
     },
@@ -467,18 +484,20 @@ const SONGS: [Song; 3] = [
         lead: BELL_LEAD,
         counter: BELL_COUNTER,
         chords: BELL_CHORDS,
-        leads: [Timbre::Celesta, Timbre::Pizz],
+        leads: [Timbre::Celesta, Timbre::Pizz, Timbre::Glock, Timbre::Flute],
         counter_timbre: Timbre::Strings,
         accomp: Accomp::Bells,
-        key: 0,
+        key: 2,
     },
 ];
 
 /// Where the orchestra is in its program.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Program {
     song: usize,
     verse: u8,
+    /// Songs begun so far, so each time through gets a different lead instrument.
+    plays: u32,
     /// Eighth notes into the verse.
     t: f32,
     /// Next note index and its start, for the lead and the counter line.
@@ -489,36 +508,74 @@ struct Program {
     rest: f32,
 }
 
-pub struct Music {
-    rate: f32,
-    noise: Noise,
-    voices: Vec<Voice>,
+/// One mood playing, mixed with any others: its own loudness and pace.
+#[derive(Clone)]
+pub struct Layer {
     pub mood: Mood,
+    pub on: bool,
+    /// 0 to 1.
+    pub volume: f32,
     /// How fast it plays, 1 as written.
     pub pace: f32,
     clock: f32,
     beat: u32,
-    chord: usize,
     program: Program,
+}
+
+/// The chords every generative mood shares (in D), so moods played together agree.
+const PROGRESSION: [[i32; 4]; 4] = [
+    [0, 4, 7, 11],
+    [-3, 0, 4, 7],
+    [5, 9, 12, 16],
+    [7, 11, 14, 17],
+];
+
+pub struct Music {
+    rate: f32,
+    noise: Noise,
+    voices: Vec<Voice>,
+    /// The moods, each on or off: piano, cabin strings, warm hum, holiday bells, the
+    /// holiday orchestra.
+    pub layers: Vec<Layer>,
+    /// Where the shared progression is.
+    chord: usize,
+    /// While the orchestra plays, its chord (in the generative moods' D frame), so the
+    /// others follow it.
+    song_chord: Option<[i32; 4]>,
     reverb: [Reverb; 2],
     saw: Table,
     soft: Table,
+    hum: Table,
+    odd: Table,
+    reed: Table,
     /// How busy the fire is, 0 to 1, for livelier playing.
     pub energy: f32,
 }
 
 impl Music {
     pub fn new(rate: f32) -> Music {
+        let layers = Mood::ALL[1..]
+            .iter()
+            .map(|&mood| Layer {
+                mood,
+                on: mood == Mood::Piano,
+                volume: 0.8,
+                pace: 1.0,
+                clock: 0.0,
+                beat: 0,
+                program: Program {
+                    rest: 1.0,
+                    ..Program::default()
+                },
+            })
+            .collect();
         Music {
             rate,
             noise: Noise(0x2545_F491_4F6C_DD1D),
             voices: Vec::new(),
-            mood: Mood::Piano,
-            pace: 1.0,
-            clock: 0.0,
-            beat: 0,
+            layers,
             chord: 0,
-            program: Program::default(),
+            song_chord: None,
             reverb: [Reverb::new(rate, 0), Reverb::new(rate, 23)],
             // Bright bowed strings and a round horn.
             saw: Table::new(|n| (1.0 / n as f32) * (-(n as f32) * 0.12).exp()),
@@ -530,38 +587,110 @@ impl Music {
                 5 => 0.06,
                 _ => 0.0,
             }),
+            // Almost pure: a warm hum and a flute.
+            hum: Table::new(|n| match n {
+                1 => 1.0,
+                2 => 0.22,
+                3 => 0.06,
+                _ => 0.0,
+            }),
+            // Odd harmonics: a clarinet's hollow woody tone.
+            odd: Table::new(|n| {
+                if n % 2 == 1 {
+                    1.0 / (n as f32).powf(1.3)
+                } else {
+                    0.03
+                }
+            }),
+            // A double reed: the oboe's bright, nasal middle.
+            reed: Table::new(|n| match n {
+                1 => 0.5,
+                2 => 1.0,
+                3 => 0.85,
+                4 => 0.6,
+                5 => 0.4,
+                6 => 0.25,
+                7 => 0.12,
+                _ => 0.0,
+            }),
             energy: 0.5,
         }
     }
 
+    /// The one mood playing alone (or none, for quiet).
     pub fn set_mood(&mut self, mood: Mood) {
-        if mood != self.mood {
-            self.mood = mood;
-            self.program = Program {
+        for l in &mut self.layers {
+            l.on = l.mood == mood;
+        }
+    }
+
+    /// The first mood playing, or quiet.
+    pub fn mood(&self) -> Mood {
+        self.layers
+            .iter()
+            .find(|l| l.on)
+            .map(|l| l.mood)
+            .unwrap_or(Mood::Off)
+    }
+
+    /// Turns a mood on or off, alongside the others.
+    pub fn toggle(&mut self, mood: Mood) {
+        let rate = self.rate;
+        if let Some(l) = self.layers.iter_mut().find(|l| l.mood == mood) {
+            l.on = !l.on;
+            l.program = Program {
                 rest: 1.0,
                 ..Program::default()
             };
-            for v in &mut self.voices {
+        }
+        // What it was playing fades away.
+        for v in &mut self.voices {
+            if self.layers.get(v.layer).is_some_and(|l| !l.on) {
                 v.hold = v.hold.min(v.age);
-                v.release = v.release.min((self.rate * 1.5) as u32);
+                v.release = v.release.min((rate * 1.5) as u32);
             }
+        }
+    }
+
+    /// Keeps the moods, loudness and pace of another (after the sample rate changes).
+    pub fn keep_settings(&mut self, other: &Music) {
+        for (a, b) in self.layers.iter_mut().zip(&other.layers) {
+            a.on = b.on;
+            a.volume = b.volume;
+            a.pace = b.pace;
         }
     }
 
     /// One stereo sample.
     pub fn tick(&mut self, dt: f32) -> (f32, f32) {
-        match self.mood {
-            Mood::Off => {}
-            Mood::Symphony => self.orchestra(dt),
-            _ => self.generative(dt),
+        let orchestra = self.layers.iter().any(|l| l.on && l.mood == Mood::Symphony);
+        if !orchestra {
+            self.song_chord = None;
+        }
+        let mut lead_done = false;
+        for i in 0..self.layers.len() {
+            if !self.layers[i].on {
+                continue;
+            }
+            match self.layers[i].mood {
+                Mood::Symphony => self.orchestra(i, dt),
+                Mood::Off => {}
+                _ => {
+                    // The first generative mood moves the shared progression along.
+                    let leads = !lead_done;
+                    lead_done = true;
+                    self.generative(i, dt, leads);
+                }
+            }
         }
         let mut l = 0.0;
         let mut r = 0.0;
         for k in 0..self.voices.len() {
             let s = self.voice(k);
             let v = &self.voices[k];
-            l += s * (1.0 - v.pan);
-            r += s * (1.0 + v.pan);
+            let gain = self.layers.get(v.layer).map(|l| l.volume).unwrap_or(1.0);
+            l += s * (1.0 - v.pan) * gain;
+            r += s * (1.0 + v.pan) * gain;
         }
         self.voices.retain(|v| v.age < v.hold + v.release);
         let wet_l = self.reverb[0].tick(l);
@@ -571,7 +700,17 @@ impl Music {
 
     fn voice(&mut self, k: usize) -> f32 {
         let rate = self.rate;
-        let v = &mut self.voices[k];
+        let Music {
+            voices,
+            noise,
+            saw,
+            soft,
+            hum,
+            odd,
+            reed,
+            ..
+        } = self;
+        let v = &mut voices[k];
         let t = v.age as f32 / rate;
         let let_go = if v.age > v.hold {
             1.0 - (v.age - v.hold) as f32 / v.release.max(1) as f32
@@ -589,46 +728,74 @@ impl Music {
                 }
                 s * env
             }
-            Timbre::Bell | Timbre::Celesta => {
-                let celesta = v.kind == Timbre::Celesta;
-                let env = (1.0 - (-t * 400.0).exp()) * (-t * if celesta { 1.6 } else { 0.9 }).exp();
-                let ratios = if celesta {
-                    [1.0, 4.0, 2.0, 6.8]
-                } else {
-                    [1.0, 2.76, 5.4, 8.93]
+            Timbre::Bell | Timbre::Celesta | Timbre::Glock | Timbre::Chime => {
+                let (ratios, decay, spread) = match v.kind {
+                    Timbre::Celesta => ([1.0, 4.0, 2.0, 6.8], 1.6, 3.0),
+                    Timbre::Glock => ([1.0, 2.76, 5.4, 8.93], 1.9, 2.5),
+                    Timbre::Chime => ([1.0, 2.0, 3.0, 4.2], 0.45, 0.6),
+                    _ => ([1.0, 2.76, 5.4, 8.93], 0.9, 1.0),
                 };
+                let env = (1.0 - (-t * 400.0).exp()) * (-t * decay).exp();
                 let mut s = 0.0;
                 for (k, ph) in v.phase.iter_mut().enumerate() {
                     *ph += v.freq * ratios[k] / rate;
                     s += (*ph * TAU).sin()
                         * (0.5 / (k as f32 + 1.0))
-                        * (-t * (1.0 + k as f32 * if celesta { 3.0 } else { 1.0 })).exp();
+                        * (-t * (1.0 + k as f32 * spread)).exp();
                 }
                 s * env
             }
-            Timbre::Pad | Timbre::Strings | Timbre::Horn => {
-                let (attack, table) = match v.kind {
-                    Timbre::Pad => (1.6, &self.saw),
-                    Timbre::Strings => (0.14, &self.saw),
-                    _ => (0.08, &self.soft),
+            Timbre::Sleigh => {
+                // A shake of little bells: bright noise, shimmering, quickly gone.
+                let x = noise.bi();
+                let hp = x - v.phase[0];
+                v.phase[0] = x;
+                let shimmer = 0.6 + 0.4 * (t * TAU * 31.0).sin();
+                hp * (-t * 14.0).exp() * shimmer * 0.5
+            }
+            Timbre::Pad
+            | Timbre::Strings
+            | Timbre::Horn
+            | Timbre::Hum
+            | Timbre::Flute
+            | Timbre::Clarinet
+            | Timbre::Oboe => {
+                let (attack, table, voices_n, vib_depth, level) = match v.kind {
+                    Timbre::Pad => (1.6, &*saw, 3, 0.0, 0.6),
+                    Timbre::Strings => (0.14, &*saw, 3, 0.0035, 0.8),
+                    Timbre::Horn => (0.08, &*soft, 1, 0.003, 0.8),
+                    Timbre::Hum => (3.5, &*hum, 2, 0.0, 0.7),
+                    Timbre::Flute => (0.06, &*hum, 1, 0.005, 0.85),
+                    Timbre::Clarinet => (0.05, &*odd, 1, 0.002, 0.7),
+                    _ => (0.04, &*reed, 1, 0.004, 0.6),
                 };
-                let env = (t / attack).min(1.0);
+                let mut env = (t / attack).min(1.0);
+                // The hum breathes: slow swells, never quite the same twice.
+                if v.kind == Timbre::Hum {
+                    env *= 0.72
+                        + 0.28 * (t * TAU * (0.05 + 0.03 * v.phase[2]) + v.phase[1] * 6.0).sin();
+                }
                 // Vibrato that comes in once the note settles.
-                let vib = if v.kind == Timbre::Pad {
-                    0.0
-                } else {
-                    0.0035 * ((t - 0.25) / 0.4).clamp(0.0, 1.0)
-                };
+                let vib = vib_depth * ((t - 0.25) / 0.4).clamp(0.0, 1.0);
                 v.phase[3] += 5.3 / rate;
                 let wob = 1.0 + vib * (v.phase[3] * TAU).sin();
                 let mut s = 0.0;
-                let n = if v.kind == Timbre::Horn { 1 } else { 3 };
-                for (k, ph) in v.phase.iter_mut().take(n).enumerate() {
-                    let det = 1.0 + (k as f32 - 1.0) * 0.0025;
+                let spread = if v.kind == Timbre::Hum {
+                    0.0012
+                } else {
+                    0.0025
+                };
+                for (k, ph) in v.phase.iter_mut().take(voices_n).enumerate() {
+                    let det = 1.0 + (k as f32 - (voices_n as f32 - 1.0) * 0.5) * spread;
                     *ph += v.freq * det * wob / rate;
                     s += table.at(*ph);
                 }
-                s / n as f32 * env * if v.kind == Timbre::Pad { 0.6 } else { 0.8 }
+                let mut s = s / voices_n as f32 * env * level;
+                // A breath of air at the start of a flute note.
+                if v.kind == Timbre::Flute {
+                    s += noise.bi() * 0.08 * (-t * 12.0).exp() + noise.bi() * 0.015 * env;
+                }
+                s
             }
             Timbre::Pluck | Timbre::Pizz | Timbre::Harp => {
                 // Karplus-Strong: a noise burst through a filtered delay line.
@@ -645,15 +812,17 @@ impl Music {
         s * v.amp * 2.4 * let_go.max(0.0)
     }
 
-    fn start(&mut self, freq: f32, amp: f32, kind: Timbre, pan: f32, hold: f32) {
-        if self.voices.len() > 30 {
+    #[allow(clippy::too_many_arguments)]
+    fn start(&mut self, layer: usize, freq: f32, amp: f32, kind: Timbre, pan: f32, hold: f32) {
+        if self.voices.len() > 36 {
             return;
         }
         let rate = self.rate;
         let (release, damp) = match kind {
             Timbre::Pad => (2.5, 1.0),
+            Timbre::Hum => (5.0, 1.0),
             Timbre::Strings => (0.35, 1.0),
-            Timbre::Horn => (0.25, 1.0),
+            Timbre::Horn | Timbre::Flute | Timbre::Clarinet | Timbre::Oboe => (0.22, 1.0),
             Timbre::Pizz => (0.05, 0.985),
             Timbre::Harp => (0.4, 0.9985),
             Timbre::Pluck => (0.2, 0.997),
@@ -678,85 +847,64 @@ impl Music {
             string,
             pos: 0,
             damp,
+            layer,
         });
     }
 
-    /// The slow generative moods.
-    fn generative(&mut self, dt: f32) {
-        let (bpm, timbre, chords): (f32, Timbre, &[[i32; 4]]) = match self.mood {
-            Mood::Piano => (
-                72.0,
-                Timbre::Piano,
-                &[
-                    [0, 4, 7, 11],
-                    [-3, 0, 4, 7],
-                    [5, 9, 12, 16],
-                    [7, 11, 14, 17],
-                ],
-            ),
-            Mood::Cabin => (
-                70.0,
-                Timbre::Pluck,
-                &[
-                    [0, 4, 7, 12],
-                    [5, 9, 12, 17],
-                    [0, 4, 7, 12],
-                    [7, 11, 14, 19],
-                ],
-            ),
-            Mood::Drone => (
-                40.0,
-                Timbre::Pad,
-                &[
-                    [0, 7, 12, 16],
-                    [-2, 5, 10, 14],
-                    [-4, 3, 8, 12],
-                    [-2, 5, 10, 14],
-                ],
-            ),
-            _ => (
-                64.0,
-                Timbre::Bell,
-                &[
-                    [7, 11, 14, 19],
-                    [4, 7, 11, 16],
-                    [9, 12, 16, 19],
-                    [2, 6, 9, 14],
-                ],
-            ),
+    /// The slow generative moods, all in D on one shared progression (or following the
+    /// orchestra's chords while it plays).
+    fn generative(&mut self, i: usize, dt: f32, leads: bool) {
+        let mood = self.layers[i].mood;
+        let (bpm, timbre) = match mood {
+            Mood::Piano => (72.0, Timbre::Piano),
+            Mood::Cabin => (70.0, Timbre::Pluck),
+            Mood::Drone => (36.0, Timbre::Hum),
+            _ => (64.0, Timbre::Bell),
         };
-        let beat_len = 60.0 / (bpm * self.pace);
-        self.clock += dt;
-        if self.clock < beat_len {
+        let layer = &mut self.layers[i];
+        let beat_len = 60.0 / (bpm * layer.pace);
+        layer.clock += dt;
+        if layer.clock < beat_len {
             return;
         }
-        self.clock -= beat_len;
-        self.beat += 1;
-        if self.beat.is_multiple_of(8) {
-            self.chord = (self.chord + 1) % chords.len();
+        layer.clock -= beat_len;
+        layer.beat += 1;
+        let beat = layer.beat;
+        if leads && beat.is_multiple_of(8) {
+            self.chord = (self.chord + 1) % PROGRESSION.len();
         }
-        let chord = chords[self.chord];
+        let chord = self.song_chord.unwrap_or(PROGRESSION[self.chord]);
         // Key of D, a little below middle.
         let root = 146.83;
         let note = |semi: i32| root * 2f32.powf(semi as f32 / 12.0);
         let busy = 0.35 + 0.35 * self.energy.min(1.0);
-        let pad = timbre == Timbre::Pad;
+        let bells = mood == Mood::Holiday;
+        let up = if bells { 12 } else { 0 };
+        if timbre == Timbre::Hum {
+            // The hum: an open voicing that swells in slowly and overlaps softly.
+            if beat % 4 == 1 {
+                let voicing = [chord[0] - 12, chord[0], chord[2], chord[1] + 12];
+                for (k, &s) in voicing.iter().enumerate() {
+                    self.start(i, note(s), 0.05, Timbre::Hum, -0.4 + 0.27 * k as f32, 6.0);
+                }
+            }
+            return;
+        }
         // The chord, softly, at the start of each bar.
-        if self.beat % 4 == 1 {
-            let hold = if pad { 12.0 } else { 4.5 };
+        if beat % 4 == 1 {
             for (k, &s) in chord.iter().enumerate() {
-                let amp = if pad { 0.08 } else { 0.06 };
                 self.start(
-                    note(s - 12 * (k == 0) as i32),
-                    amp,
+                    i,
+                    note(s - 12 * (k == 0) as i32 + up),
+                    0.06,
                     timbre,
                     -0.3 + 0.2 * k as f32,
-                    hold,
+                    4.5,
                 );
             }
         }
         // A melody note now and then, from the chord and the major pentatonic.
-        if !pad && self.noise.next() < busy {
+        if self.noise.next() < busy {
             let scale = [0, 2, 4, 7, 9, 12, 14, 16];
             let s = if self.noise.next() < 0.5 {
                 chord[(self.noise.next() * 4.0) as usize % 4] + 12
@@ -764,36 +912,43 @@ impl Music {
                 scale[(self.noise.next() * scale.len() as f32) as usize % scale.len()] + 12
             };
             let pan = self.noise.bi() * 0.4;
-            self.start(note(s), 0.09, timbre, pan, 4.5);
+            self.start(i, note(s + up), 0.09, timbre, pan, 4.5);
         }
     }
 
     /// The holiday orchestra, working through its carols.
-    fn orchestra(&mut self, dt: f32) {
-        let p = &mut self.program;
+    fn orchestra(&mut self, i: usize, dt: f32) {
+        let pace = self.layers[i].pace;
+        let p = &mut self.layers[i].program;
         let song = &SONGS[p.song % SONGS.len()];
-        let eighths = dt * song.eighths_per_min / 60.0 * self.pace;
+        let eighths = dt * song.eighths_per_min / 60.0 * pace;
         if p.rest > 0.0 {
             p.rest -= eighths / song.bar as f32;
             if p.rest <= 0.0 {
                 p.t = 0.0;
                 p.cursor = [(0, 0.0); 2];
                 p.bar = -1;
+                p.plays += 1;
             }
             return;
         }
         p.t += eighths;
         let t = p.t;
-        let verse = p.verse;
-        let secs_per_eighth = 60.0 / (song.eighths_per_min * self.pace);
-        let midi = |semi: i8| 261.63 * 2f32.powf((semi as i32 + song.key as i32) as f32 / 12.0);
+        let pick = (p.verse as u32 + p.plays * 2) as usize % song.leads.len();
+        let secs_per_eighth = 60.0 / (song.eighths_per_min * pace);
+        let key = song.key as i32;
+        let midi = |semi: i8| 261.63 * 2f32.powf((semi as i32 + key) as f32 / 12.0);
         let mut starts: Vec<(f32, f32, Timbre, f32, f32)> = Vec::new();
+        let mut new_chord = None;
         // The bar's chord.
         let bar = (t / song.bar as f32) as i32;
         let beat_in_bar = t - bar as f32 * song.bar as f32;
         if bar != p.bar && (bar as usize) < song.chords.len() {
             p.bar = bar;
             let ch = song.chords[bar as usize];
+            // For the other moods: the chord in their D frame.
+            let d = |s: i8| s as i32 + key + 10;
+            new_chord = Some([d(ch[0]) + 12, d(ch[1]), d(ch[2]), d(ch[3])]);
             let bar_secs = song.bar as f32 * secs_per_eighth;
             match song.accomp {
                 Accomp::Sustain => {
@@ -810,6 +965,7 @@ impl Music {
                 }
                 Accomp::Bells => {
                     starts.push((midi(ch[0]), 0.07, Timbre::Strings, -0.2, bar_secs));
+                    starts.push((midi(ch[0] + 12), 0.05, Timbre::Chime, 0.3, 3.0));
                     for (k, &s) in ch[1..].iter().enumerate() {
                         starts.push((midi(s), 0.03, Timbre::Bell, -0.5 + 0.5 * k as f32, 2.0));
                     }
@@ -817,7 +973,7 @@ impl Music {
                 Accomp::Pizz => {}
             }
         }
-        // Beats inside the bar: harp or plucked strings.
+        // Beats inside the bar: harp, plucked strings, sleigh bells.
         let step = if song.bar == 6 { 3.0 } else { 2.0 };
         let beat_now = (beat_in_bar / step).floor();
         let beat_before = ((beat_in_bar - eighths) / step).floor();
@@ -831,6 +987,7 @@ impl Music {
                     starts.push((midi(s), 0.05, Timbre::Harp, 0.3, 1.0));
                 }
                 Accomp::Pizz => {
+                    starts.push((440.0, 0.035, Timbre::Sleigh, 0.45, 0.2));
                     if k.is_multiple_of(2) {
                         starts.push((midi(ch[0]), 0.09, Timbre::Pizz, -0.2, 0.3));
                     } else {
@@ -845,20 +1002,32 @@ impl Music {
                         }
                     }
                 }
-                Accomp::Bells => {}
+                Accomp::Bells => {
+                    if k == 0 {
+                        starts.push((440.0, 0.025, Timbre::Sleigh, -0.45, 0.2));
+                    }
+                }
             }
         }
         // The lines.
         for line in 0..2 {
             let notes = if line == 0 { song.lead } else { song.counter };
-            let (mut i, mut at) = p.cursor[line];
-            while i < notes.len() && at <= t {
-                let (semi, len) = notes[i];
+            let (mut idx, mut at) = p.cursor[line];
+            while idx < notes.len() && at <= t {
+                let (semi, len) = notes[idx];
                 if semi != R {
                     let (timbre, amp, octave) = if line == 0 {
-                        let tb = song.leads[(verse % 2) as usize];
-                        let up = if tb == Timbre::Celesta { 12 } else { 0 };
-                        (tb, if tb == Timbre::Celesta { 0.1 } else { 0.085 }, up)
+                        let tb = song.leads[pick];
+                        let up = match tb {
+                            Timbre::Celesta | Timbre::Glock | Timbre::Flute => 12,
+                            _ => 0,
+                        };
+                        let amp = match tb {
+                            Timbre::Celesta | Timbre::Glock => 0.1,
+                            Timbre::Oboe | Timbre::Clarinet => 0.07,
+                            _ => 0.085,
+                        };
+                        (tb, amp, up)
                     } else {
                         (song.counter_timbre, 0.05, 0)
                     };
@@ -870,15 +1039,11 @@ impl Music {
                         if line == 0 { 0.05 } else { -0.35 },
                         hold,
                     ));
-                    // Celesta doubles the horn's tune softly an octave up.
-                    if timbre == Timbre::Horn {
-                        starts.push((midi(semi + 12), 0.03, Timbre::Celesta, 0.3, hold));
-                    }
                 }
                 at += len as f32;
-                i += 1;
+                idx += 1;
             }
-            p.cursor[line] = (i, at);
+            p.cursor[line] = (idx, at);
         }
         let done =
             p.cursor[0].0 >= song.lead.len() && t >= song.chords.len() as f32 * song.bar as f32;
@@ -893,8 +1058,11 @@ impl Music {
                 p.rest = 2.0;
             }
         }
+        if new_chord.is_some() {
+            self.song_chord = new_chord;
+        }
         for (f, a, tb, pan, hold) in starts {
-            self.start(f, a, tb, pan, hold);
+            self.start(i, f, a, tb, pan, hold);
         }
     }
 }

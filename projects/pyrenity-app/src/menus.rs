@@ -22,6 +22,7 @@ pub enum Panel {
     Tend,
     Music,
     Settings,
+    About,
 }
 
 /// Something only the host can do.
@@ -33,6 +34,8 @@ pub enum HostRequest {
     WriteNote,
     /// Go full screen, or back.
     FullScreen,
+    /// Open a web page (in a new tab, or the browser).
+    Open(String),
 }
 
 pub struct Menus {
@@ -51,6 +54,8 @@ pub struct Menus {
     pub message: Option<(String, f32)>,
     /// The music is fading out for the night.
     pub fading: bool,
+    /// The layout picker is open while building.
+    pub show_layouts: bool,
     /// Smoothed frame time, and seconds since quality last changed.
     pub frame_avg: f32,
     pub since_change: f32,
@@ -68,6 +73,7 @@ impl Default for Menus {
             sleep: None,
             message: None,
             fading: false,
+            show_layouts: false,
             frame_avg: 1.0 / 60.0,
             since_change: 0.0,
         }
@@ -89,6 +95,16 @@ fn title_case(s: &str) -> String {
         Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
         None => String::new(),
     }
+}
+
+/// Tinder kinds, then kindling, as choices.
+fn tinder_labels() -> Vec<String> {
+    let mut v: Vec<String> = TinderKind::ALL
+        .iter()
+        .map(|k| k.label().to_string())
+        .collect();
+    v.push("Kindling".into());
+    v
 }
 
 fn strings(v: &[&str]) -> Vec<String> {
@@ -144,14 +160,9 @@ const TEND_TILES: [(&str, &[TileDef]); 4] = [
                 label: "A log",
             },
             TileDef {
-                action: TileAction::Do(Action::Kindling),
-                icon: Icon::Kindling,
-                label: "Kindling",
-            },
-            TileDef {
                 action: TileAction::Do(Action::Tinder),
                 icon: Icon::Tinder,
-                label: "Tinder",
+                label: "Tinder, kindling",
             },
         ],
     ),
@@ -222,16 +233,26 @@ impl App {
                     Panel::Tend => self.draw_tend_panel(size),
                     Panel::Music => self.draw_music_panel(size),
                     Panel::Settings => self.draw_settings_panel(size),
+                    Panel::About => self.draw_about(size),
                 }
                 self.draw_corner(size);
             }
-            if self.follow.is_some() {
-                let w = self.ui.px(190.0);
-                let r = Rect::new((size.x - w) * 0.5, self.ui.px(16.0), w, self.ui.px(40.0));
-                if self
-                    .ui
-                    .button(id("leave close", 0), r, "Back to the fire", None, false)
-                {
+            // The view was moved (by hand, or close in on paper): one tap puts it back.
+            if self.rig.is_some() && !placing {
+                let w = self.ui.px(170.0);
+                let y = if building {
+                    self.ui.px(130.0)
+                } else {
+                    self.ui.px(16.0)
+                };
+                let r = Rect::new((size.x - w) * 0.5, y, w, self.ui.px(40.0));
+                if self.ui.button(
+                    id("reset camera", 0),
+                    r,
+                    "Reset camera",
+                    Some(Icon::Home),
+                    false,
+                ) {
                     self.reset_view();
                 }
             }
@@ -359,11 +380,13 @@ impl App {
         if self.ui.icon_button(id("corner", 0), c, r, Icon::FullScreen) {
             self.menus.requests.push(HostRequest::FullScreen);
         }
-        if self.rig.is_some() && self.follow.is_none() {
-            c.x -= self.ui.px(50.0);
-            if self.ui.icon_button(id("corner", 1), c, r, Icon::Home) {
-                self.reset_view();
-            }
+        c.x -= self.ui.px(50.0);
+        if self.ui.icon_button(id("corner", 1), c, r, Icon::Help) {
+            self.menus.panel = if self.menus.panel == Panel::About {
+                Panel::None
+            } else {
+                Panel::About
+            };
         }
     }
 
@@ -526,10 +549,7 @@ impl App {
             Some(Icon::Build),
             true,
         ) {
-            let _ = self.apply(&Command::Clear);
-            self.reset_view();
-            self.tending.building = true;
-            self.menus.panel = Panel::None;
+            self.start_build();
         }
         y += bh + self.ui.px(12.0);
         self.ui.text(
@@ -718,22 +738,40 @@ impl App {
             colors::TEXT_DIM,
             hint,
         );
+        // How full the fire is, for wood.
+        if action.is_log() && action != Action::Move {
+            let full = (crate::tend::fullness(&self.world) * 100.0)
+                .round()
+                .min(100.0);
+            let label = format!("Wood {full:.0}% full");
+            let lw = self.ui.text_width(&label, 12.5);
+            self.ui.text(
+                Vec2::new(area.x + area.w - lw, area.y + self.ui.px(3.0)),
+                12.5,
+                if full >= 100.0 {
+                    [1.0, 0.7, 0.6, 1.0]
+                } else {
+                    colors::TEXT_DIM
+                },
+                &label,
+            );
+        }
         let y = area.y + self.ui.px(46.0);
         self.draw_place_options(action, area, y);
 
-        // Bottom bar.
+        // Bottom bar, held clear of the very bottom edge (where phones swipe).
         let bh = self.ui.px(50.0);
         let gap = self.ui.px(10.0);
         let bw = self.ui.px(560.0).min(size.x - self.ui.px(20.0));
         let x0 = (size.x - bw) * 0.5;
-        let y = size.y - bh - self.ui.px(22.0);
+        let y = size.y - bh - self.ui.px(40.0);
         let turn = action.is_log() && !roasting;
         let n = if turn { 3.0 } else { 2.0 };
         let unit = (bw - gap * (n - 1.0)) / (n + 0.5);
         let mut x = x0;
         let back = if roasting {
             "Drop it"
-        } else if action.repeats() {
+        } else if action.repeats() || self.tending.building {
             "Done"
         } else {
             "Cancel"
@@ -785,19 +823,20 @@ impl App {
             }
             return;
         }
-        // Why it can't go ahead, just above the buttons.
+        // Why it can't go ahead, plainly, just above the buttons.
         if let Some(problem) = self.tending.problem {
-            let tw = self.ui.text_width(problem, 13.5) + self.ui.px(28.0);
-            let tw = tw.min(size.x - self.ui.px(20.0));
+            let max_w = size.x - self.ui.px(24.0);
+            let tw = (self.ui.text_width(problem, 14.5) + self.ui.px(36.0)).min(max_w);
             let r = Rect::new(
                 (size.x - tw) * 0.5,
-                y - self.ui.px(46.0),
+                y - self.ui.px(54.0),
                 tw,
-                self.ui.px(36.0),
+                self.ui.px(42.0),
             );
-            self.ui.card(r);
+            self.ui.shadow(r, self.ui.px(14.0));
+            self.ui.rect(r, self.ui.px(14.0), [0.42, 0.12, 0.08, 0.94]);
             self.ui
-                .text_centered(r, 13.5, [1.0, 0.78, 0.68, 1.0], problem);
+                .text_centered(r, 14.5, [1.0, 0.9, 0.84, 1.0], problem);
         }
     }
 
@@ -807,21 +846,25 @@ impl App {
             let rows = me.chip_rows_height(width, labels);
             me.ui.px(19.0 + rows)
         };
+        let lie = strings(&["Lying", "Leaning in"]);
         match action {
             Action::AddLog => {
                 let woods: Vec<String> = Wood::ALL.iter().map(|w| title_case(w.name())).collect();
                 group(self, &woods)
                     + group(self, &strings(&["Round", "Split in half", "Quarter"]))
                     + group(self, &strings(&["Small", "Medium", "Big", "Damp"]))
+                    + group(self, &lie)
             }
-            Action::Kindling => group(self, &strings(&["Pine", "Cedar", "Birch", "Driftwood"])),
-            Action::Tinder => {
-                let kinds: Vec<String> = TinderKind::ALL
-                    .iter()
-                    .map(|k| k.label().to_string())
-                    .collect();
-                group(self, &kinds)
+            Action::Kindling | Action::Tinder => {
+                group(self, &tinder_labels())
+                    + group(self, &strings(&["Small", "Medium", "Large"]))
+                    + if action == Action::Kindling {
+                        group(self, &lie)
+                    } else {
+                        0.0
+                    }
             }
+            Action::Match => group(self, &strings(&["Match", "Long lighter"])),
             Action::Salt => {
                 let salts: Vec<String> = Salt::ALL
                     .iter()
@@ -836,6 +879,7 @@ impl App {
     fn draw_place_options(&mut self, action: Action, area: Rect, y: f32) {
         let mut y = y;
         let mut changed = false;
+        let lie = strings(&["Lying", "Leaning in"]);
         match action {
             Action::AddLog => {
                 let woods: Vec<String> = Wood::ALL.iter().map(|w| title_case(w.name())).collect();
@@ -865,7 +909,7 @@ impl App {
                 self.ui
                     .text(Vec2::new(area.x, y), 12.5, colors::TEXT_DIM, "Size");
                 let sizes = strings(&["Small", "Medium", "Big"]);
-                let (_, hit) = self.chip_rows(
+                let (ny, hit) = self.chip_rows(
                     Rect::new(area.x, area.y, area.w * 0.68, area.h),
                     y + self.ui.px(19.0),
                     "add size",
@@ -889,35 +933,86 @@ impl App {
                     self.tending.damp = !self.tending.damp;
                     changed = true;
                 }
-            }
-            Action::Kindling => {
-                let woods = [Wood::Pine, Wood::Cedar, Wood::Birch, Wood::Driftwood];
-                let sel = woods.iter().position(|w| *w == self.tending.wood);
+                y = ny;
                 let (_, hit) = self.choice_group(
                     area,
                     y,
-                    "Wood",
-                    "kindling wood",
-                    &strings(&["Pine", "Cedar", "Birch", "Driftwood"]),
-                    sel,
+                    "How it sits",
+                    "add lean",
+                    &lie,
+                    Some(self.tending.lean as usize),
                 );
                 if let Some(k) = hit {
-                    self.tending.wood = woods[k];
+                    self.tending.lean = k == 1;
                     changed = true;
                 }
             }
-            Action::Tinder => {
-                let kinds: Vec<String> = TinderKind::ALL
-                    .iter()
-                    .map(|k| k.label().to_string())
-                    .collect();
-                let sel = TinderKind::ALL
-                    .iter()
-                    .position(|k| *k == self.tending.tinder);
-                let (_, hit) = self.choice_group(area, y, "What", "tinder kind", &kinds, sel);
+            Action::Kindling | Action::Tinder => {
+                let labels = tinder_labels();
+                let sel = if action == Action::Kindling {
+                    Some(TinderKind::ALL.len())
+                } else {
+                    TinderKind::ALL
+                        .iter()
+                        .position(|k| *k == self.tending.tinder)
+                };
+                let (ny, hit) = self.choice_group(area, y, "What", "tinder kind", &labels, sel);
                 if let Some(k) = hit {
-                    self.tending.tinder = TinderKind::ALL[k];
+                    let next = if k == TinderKind::ALL.len() {
+                        Action::Kindling
+                    } else {
+                        self.tending.tinder = TinderKind::ALL[k];
+                        Action::Tinder
+                    };
+                    if next != action {
+                        // The same spot, as the other kind.
+                        let spot = self.tending.spot;
+                        self.begin(next);
+                        if spot.is_some() {
+                            self.tending.spot = spot;
+                        }
+                    }
                     changed = true;
+                }
+                y = ny;
+                let (ny, hit) = self.choice_group(
+                    area,
+                    y,
+                    "Size",
+                    "tinder size",
+                    &strings(&["Small", "Medium", "Large"]),
+                    Some(self.tending.tinder_size as usize),
+                );
+                if let Some(k) = hit {
+                    self.tending.tinder_size = k as u32;
+                    changed = true;
+                }
+                if self.tending.action == Some(Action::Kindling) {
+                    let (_, hit) = self.choice_group(
+                        area,
+                        ny,
+                        "How it sits",
+                        "kindling lean",
+                        &lie,
+                        Some(self.tending.lean as usize),
+                    );
+                    if let Some(k) = hit {
+                        self.tending.lean = k == 1;
+                        changed = true;
+                    }
+                }
+            }
+            Action::Match => {
+                let (_, hit) = self.choice_group(
+                    area,
+                    y,
+                    "With",
+                    "light with",
+                    &strings(&["Match", "Long lighter"]),
+                    Some(self.tending.lighter as usize),
+                );
+                if let Some(k) = hit {
+                    self.tending.lighter = k == 1;
                 }
             }
             Action::Salt => {
@@ -939,16 +1034,25 @@ impl App {
         }
     }
 
-    /// Building a fire from nothing: what to lay, and a way to light it.
+    /// Building a fire from nothing, then lighting it: each its own step. Nothing burns
+    /// while building.
     fn draw_build(&mut self, size: Vec2) {
-        // Top: how it goes, and laying it all at once from a layout.
+        if self.tending.lighting {
+            self.draw_lighting(size);
+            return;
+        }
         let w = self.ui.px(540.0).min(size.x - self.ui.px(16.0));
         let inner = w - self.ui.px(28.0);
         let layouts: Vec<String> = Layout::ALL.iter().map(|l| title_case(l.name())).collect();
         let woods: Vec<String> = Wood::ALL.iter().map(|w| title_case(w.name())).collect();
-        let lh = self.chip_rows_height(inner, &layouts);
-        let wh = self.chip_rows_height(inner, &woods);
-        let h = self.ui.px(64.0 + 19.0 + lh + 19.0 + wh);
+        let picking = self.menus.show_layouts;
+        let h = if picking {
+            let lh = self.chip_rows_height(inner, &layouts);
+            let wh = self.chip_rows_height(inner, &woods);
+            self.ui.px(56.0 + 19.0 + lh + 19.0 + wh + 52.0)
+        } else {
+            self.ui.px(96.0)
+        };
         let top = Rect::new((size.x - w) * 0.5, self.ui.px(10.0), w, h);
         self.ui.card(top);
         let pad = self.ui.px(14.0);
@@ -959,139 +1063,335 @@ impl App {
             colors::TEXT,
             "Build a fire",
         );
-        self.ui.text_wrapped(
-            Vec2::new(area.x, area.y + self.ui.px(22.0)),
-            area.w,
+        let full = (crate::tend::fullness(&self.world) * 100.0)
+            .round()
+            .min(100.0);
+        let label = format!("Wood {full:.0}% full");
+        let lw = self.ui.text_width(&label, 12.5);
+        self.ui.text(
+            Vec2::new(area.x + area.w - lw, area.y + self.ui.px(3.0)),
             12.5,
             colors::TEXT_DIM,
-            "Tinder first, kindling over it, then logs. Or lay a whole layout at once:",
+            &label,
         );
-        let y = area.y + self.ui.px(56.0);
-        let sel = Layout::ALL.iter().position(|l| *l == self.menus.layout);
-        let (ny, hit) = self.choice_group(area, y, "Layout", "build layout", &layouts, sel);
-        let mut lay = None;
-        if let Some(k) = hit {
-            self.menus.layout = Layout::ALL[k];
-            lay = Some(self.menus.layout);
-        }
-        let sel = Wood::ALL.iter().position(|w| *w == self.menus.wood);
-        let (_, hit) = self.choice_group(area, ny, "Wood", "build wood", &woods, sel);
-        if let Some(k) = hit {
-            self.menus.wood = Wood::ALL[k];
-            self.tending.wood = self.menus.wood;
-        }
-        if let Some(layout) = lay {
-            self.run_heavy(
-                vec![
-                    Command::Clear,
-                    Command::Build {
-                        layout,
-                        wood: self.menus.wood,
-                        warm: None,
-                    },
-                ],
-                0.0,
-            );
+        self.ui.text(
+            Vec2::new(area.x, area.y + self.ui.px(22.0)),
+            12.5,
+            colors::TEXT_DIM,
+            "Tinder first, kindling over it, then logs.",
+        );
+        let y = area.y + self.ui.px(44.0);
+        if !picking {
+            let bw = self.ui.text_width("Start from a layout", 14.0) + self.ui.px(40.0);
+            if self.ui.button(
+                id("show layouts", 0),
+                Rect::new(area.x, y, bw, self.ui.px(36.0)),
+                "Start from a layout",
+                None,
+                false,
+            ) {
+                self.menus.show_layouts = true;
+            }
+        } else {
+            let sel = Layout::ALL.iter().position(|l| *l == self.menus.layout);
+            let (ny, hit) = self.choice_group(area, y, "Layout", "build layout", &layouts, sel);
+            if let Some(k) = hit {
+                self.menus.layout = Layout::ALL[k];
+            }
+            let sel = Wood::ALL.iter().position(|w| *w == self.menus.wood);
+            let (ny, hit) = self.choice_group(area, ny, "Wood", "build wood", &woods, sel);
+            if let Some(k) = hit {
+                self.menus.wood = Wood::ALL[k];
+                self.tending.wood = self.menus.wood;
+            }
+            let bw = (area.w - self.ui.px(8.0)) * 0.5;
+            if self.ui.button(
+                id("layout go", 0),
+                Rect::new(area.x, ny + self.ui.px(4.0), bw, self.ui.px(40.0)),
+                "Lay it out",
+                Some(Icon::Build),
+                true,
+            ) {
+                // Replaces what is laid so far (undo brings it back).
+                let _ = self.apply(&Command::Clear);
+                let _ = self.apply(&Command::Build {
+                    layout: self.menus.layout,
+                    wood: self.menus.wood,
+                    warm: None,
+                });
+                self.menus.show_layouts = false;
+            }
+            if self.ui.button(
+                id("layout go", 1),
+                Rect::new(
+                    area.x + bw + self.ui.px(8.0),
+                    ny + self.ui.px(4.0),
+                    bw,
+                    self.ui.px(40.0),
+                ),
+                "Never mind",
+                None,
+                false,
+            ) {
+                self.menus.show_layouts = false;
+            }
         }
 
-        // Bottom: things to lay, then undo, done and light.
+        // Bottom: things to lay, then cancel, undo and on to lighting. Held clear of the
+        // very bottom edge.
         let bw = self.ui.px(560.0).min(size.x - self.ui.px(20.0));
         let x0 = (size.x - bw) * 0.5;
         let gap = self.ui.px(8.0);
         let th = self.ui.px(60.0);
         let bh = self.ui.px(48.0);
-        let y2 = size.y - bh - self.ui.px(20.0);
+        let y2 = size.y - bh - self.ui.px(40.0);
         let y1 = y2 - th - gap;
-        let tiles: [(Icon, &str, Action); 5] = [
-            (Icon::Tinder, "Tinder", Action::Tinder),
-            (Icon::Kindling, "Kindling", Action::Kindling),
-            (Icon::Log, "A log", Action::AddLog),
-            (Icon::Move, "Move", Action::Move),
-            (Icon::Out, "Take out", Action::TakeOut),
-        ];
-        let tw = (bw - gap * 4.0) / 5.0;
         let room = crate::tend::room_for_log(&self.world);
         let no_logs = self.world.logs.is_empty();
-        for (k, (icon, label, action)) in tiles.into_iter().enumerate() {
-            let enabled = match action {
-                Action::AddLog | Action::Kindling => room,
-                Action::Move | Action::TakeOut => !no_logs,
-                _ => true,
-            };
+        let empty = no_logs && self.world.tinder.is_empty();
+        let tiles: [(Icon, &str, &str, Option<Action>, bool); 5] = [
+            (Icon::Tinder, "Tinder", "Tinder", Some(Action::Tinder), true),
+            (Icon::Log, "A log", "Full", Some(Action::AddLog), room),
+            (Icon::Move, "Move", "Move", Some(Action::Move), !no_logs),
+            (
+                Icon::Out,
+                "Take out",
+                "Take out",
+                Some(Action::TakeOut),
+                !no_logs,
+            ),
+            (Icon::Close, "Clear", "Clear", None, !empty),
+        ];
+        let tw = (bw - gap * 4.0) / 5.0;
+        for (k, (icon, label, off_label, action, enabled)) in tiles.into_iter().enumerate() {
             let r = Rect::new(x0 + k as f32 * (tw + gap), y1, tw, th);
+            let label = if enabled { label } else { off_label };
             if self
                 .ui
                 .tile(id("build tile", k as u32), r, icon, label, false, enabled)
             {
-                self.begin(action);
+                match action {
+                    Some(a) => self.begin(a),
+                    None => {
+                        let _ = self.apply(&Command::Clear);
+                    }
+                }
             }
+        }
+        if !room {
+            self.ui.text_centered(
+                Rect::new(x0, y1 - self.ui.px(24.0), bw, self.ui.px(20.0)),
+                12.5,
+                [1.0, 0.78, 0.68, 1.0],
+                "The fire is full of wood. Light it, or take some out.",
+            );
         }
         let uw = (bw - gap * 2.0) / 3.5;
         if self.ui.button(
             id("build bar", 0),
             Rect::new(x0, y2, uw, bh),
-            "Undo",
-            Some(Icon::Undo),
+            "Cancel",
+            Some(Icon::Close),
             false,
-        ) && !self.undo()
-        {
-            self.menus.message = Some(("Nothing to undo.".into(), 2.0));
+        ) {
+            self.cancel_build();
+            return;
         }
         if self.ui.button(
             id("build bar", 1),
             Rect::new(x0 + uw + gap, y2, uw, bh),
-            "Done",
-            None,
+            "Undo",
+            Some(Icon::Undo),
             false,
         ) {
-            self.tending.building = false;
+            self.undo();
         }
-        let ready = !self.world.tinder.is_empty() || !self.world.logs.is_empty();
         if self.ui.button_ex(
             id("build bar", 2),
             Rect::new(x0 + (uw + gap) * 2.0, y2, uw * 1.5, bh),
             "Light it",
             Some(Icon::Match),
             true,
-            ready,
+            !empty,
         ) {
-            self.tending.building = false;
-            self.begin(Action::Match);
+            self.start_lighting();
+        }
+    }
+
+    /// The lighting step: light it where you like, or have it lit, then on with the fire.
+    fn draw_lighting(&mut self, size: Vec2) {
+        let w = self.ui.px(540.0).min(size.x - self.ui.px(16.0));
+        let h = self.ui.px(70.0);
+        let top = Rect::new((size.x - w) * 0.5, self.ui.px(10.0), w, h);
+        self.ui.card(top);
+        let pad = self.ui.px(14.0);
+        self.ui.text(
+            Vec2::new(top.x + pad, top.y + pad * 0.7),
+            16.0,
+            colors::TEXT,
+            "Light your fire",
+        );
+        self.ui.text_wrapped(
+            Vec2::new(top.x + pad, top.y + pad * 0.7 + self.ui.px(22.0)),
+            w - pad * 2.0,
+            12.5,
+            colors::TEXT_DIM,
+            "Strike a match or use a lighter where you like, or let it light for you.",
+        );
+        let bw = self.ui.px(560.0).min(size.x - self.ui.px(20.0));
+        let x0 = (size.x - bw) * 0.5;
+        let gap = self.ui.px(8.0);
+        let th = self.ui.px(60.0);
+        let bh = self.ui.px(48.0);
+        let y2 = size.y - bh - self.ui.px(40.0);
+        let y1 = y2 - th - gap;
+        let tw = (bw - gap * 2.0) / 3.0;
+        let tiles: [(Icon, &str); 3] = [
+            (Icon::Match, "A match"),
+            (Icon::Match, "A lighter"),
+            (Icon::Flame, "Light it for me"),
+        ];
+        for (k, (icon, label)) in tiles.into_iter().enumerate() {
+            let r = Rect::new(x0 + k as f32 * (tw + gap), y1, tw, th);
+            if self
+                .ui
+                .tile(id("light tile", k as u32), r, icon, label, false, true)
+            {
+                match k {
+                    0 | 1 => {
+                        self.tending.lighter = k == 1;
+                        self.begin(Action::Match);
+                    }
+                    _ => self.light_all(),
+                }
+            }
+        }
+        let uw = (bw - gap) / 2.0;
+        if self.ui.button(
+            id("light bar", 0),
+            Rect::new(x0, y2, uw, bh),
+            "Back to building",
+            Some(Icon::Undo),
+            false,
+        ) {
+            self.back_to_build();
+            return;
+        }
+        let lit = !self.world.settings.paused;
+        if self.ui.button_ex(
+            id("light bar", 1),
+            Rect::new(x0 + uw + gap, y2, uw, bh),
+            "Done",
+            Some(Icon::Check),
+            true,
+            lit,
+        ) {
+            self.finish_build();
+        }
+    }
+
+    /// What this is, and where it lives.
+    fn draw_about(&mut self, size: Vec2) {
+        let area = self.panel_card(size, 160.0, "pyrenity");
+        let h = self.ui.text_wrapped(
+            Vec2::new(area.x, area.y),
+            area.w,
+            14.0,
+            colors::TEXT,
+            "A calm, cozy fire to watch, build and tend, by a fireplace or out under the stars.",
+        );
+        let bw = area.w.min(self.ui.px(300.0));
+        if self.ui.button(
+            id("about link", 0),
+            Rect::new(area.x, area.y + h + self.ui.px(12.0), bw, self.ui.px(42.0)),
+            "github.com/cretz/pyrenity",
+            None,
+            false,
+        ) {
+            self.menus.requests.push(HostRequest::Open(
+                "https://github.com/cretz/pyrenity".into(),
+            ));
         }
     }
 
     fn draw_music_panel(&mut self, size: Vec2) {
-        let (mood, fx, music, pace) = match self.synth.lock() {
-            Ok(s) => (s.mood(), s.fx_volume, s.music_volume, s.music.pace),
+        let beach = self.world.site == pyrenity_sim::site::Site::Beach;
+        let (layers, fx, music, waves) = match self.synth.lock() {
+            Ok(s) => (
+                s.music
+                    .layers
+                    .iter()
+                    .map(|l| (l.mood, l.on, l.volume, l.pace))
+                    .collect::<Vec<_>>(),
+                s.fx_volume,
+                s.music_volume,
+                s.waves_volume,
+            ),
             Err(_) => return,
         };
-        let w = self.ui.px(560.0).min(size.x - self.ui.px(20.0)) - self.ui.px(32.0);
-        let moods: Vec<String> = crate::audio::Mood::ALL
-            .iter()
-            .map(|m| m.label().to_string())
-            .collect();
-        let h = 34.0 + self.chip_rows_height(w, &moods) + 8.0 + 3.0 * 42.0 + 16.0;
+        // Each mood: on or off, and while on, its own loudness and pace. Several can
+        // play at once.
+        let sliders: Vec<(&str, f32)> = if beach {
+            vec![("Fire sounds", fx), ("Waves", waves), ("All music", music)]
+        } else {
+            vec![("Fire sounds", fx), ("All music", music)]
+        };
+        let mut h = 34.0 + 20.0 + 8.0 + sliders.len() as f32 * 42.0 + 10.0;
+        for &(_, on, _, _) in &layers {
+            h += if on { 40.0 + 34.0 } else { 40.0 };
+        }
         let area = self.panel_card(size, h, "Music and sound");
         let mut y = area.y;
-        let sel = crate::audio::Mood::ALL.iter().position(|m| *m == mood);
-        let (ny, hit) = self.chip_rows(area, y, "mood", &moods, sel);
-        if let Some(k) = hit
-            && let Ok(mut s) = self.synth.lock()
-        {
-            s.set_mood(crate::audio::Mood::ALL[k]);
+        self.ui.text(
+            Vec2::new(area.x, y),
+            12.5,
+            colors::TEXT_DIM,
+            "Tap to mix moods. Each has its own loudness and pace.",
+        );
+        y += self.ui.px(22.0);
+        let chip_w = self.ui.px(150.0).min(area.w * 0.45);
+        let slider_x = area.x + chip_w + self.ui.px(14.0);
+        let slider_w = area.x + area.w - slider_x - self.ui.px(8.0);
+        for (k, &(mood, on, volume, pace)) in layers.iter().enumerate() {
+            let r = Rect::new(area.x, y, chip_w, self.ui.px(32.0));
+            if self.ui.chip(id("mood", k as u32), r, mood.label(), on)
+                && let Ok(mut s) = self.synth.lock()
+            {
+                s.music.toggle(mood);
+            }
+            if on {
+                if let Some(v) = self.ui.slider(
+                    id("mood volume", k as u32),
+                    Rect::new(slider_x, y + self.ui.px(1.0), slider_w, self.ui.px(30.0)),
+                    volume,
+                ) && let Ok(mut s) = self.synth.lock()
+                {
+                    s.music.layers[k].volume = v;
+                }
+                y += self.ui.px(38.0);
+                self.ui.text(
+                    Vec2::new(area.x + self.ui.px(14.0), y + self.ui.px(6.0)),
+                    12.5,
+                    colors::TEXT_DIM,
+                    "Pace",
+                );
+                let pv = ((pace - 0.5) / 1.0).clamp(0.0, 1.0);
+                if let Some(v) = self.ui.slider(
+                    id("mood pace", k as u32),
+                    Rect::new(slider_x, y, slider_w, self.ui.px(28.0)),
+                    pv,
+                ) && let Ok(mut s) = self.synth.lock()
+                {
+                    s.music.layers[k].pace = 0.5 + v;
+                }
+                y += self.ui.px(34.0);
+            } else {
+                y += self.ui.px(40.0);
+            }
         }
-        y = ny + self.ui.px(8.0);
+        y += self.ui.px(6.0);
         let label_w = self.ui.px(110.0);
-        // Pace: from half again as slow to half again as fast.
-        let pace_v = ((pace - 0.6) / 1.0).clamp(0.0, 1.0);
-        for (k, (label, value)) in [
-            ("Fire sounds", fx),
-            ("Music", music),
-            ("Music pace", pace_v),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (k, (label, value)) in sliders.into_iter().enumerate() {
             self.ui.text(
                 Vec2::new(area.x, y + self.ui.px(6.0)),
                 14.0,
@@ -1109,10 +1409,10 @@ impl App {
                 value,
             ) && let Ok(mut s) = self.synth.lock()
             {
-                match k {
-                    0 => s.fx_volume = v,
-                    1 => s.music_volume = v,
-                    _ => s.music.pace = 0.6 + v,
+                match label {
+                    "Fire sounds" => s.fx_volume = v,
+                    "Waves" => s.waves_volume = v,
+                    _ => s.music_volume = v,
                 }
             }
             y += self.ui.px(42.0);
@@ -1124,7 +1424,7 @@ impl App {
         let groups: [&[&str]; 5] = [
             &["Real time", "10 times", "60 times"],
             &["No, I'll tend it", "Yes please"],
-            &["Soft", "Lively"],
+            &["Soft", "Lively", "Real"],
             &["Auto", "Gentle", "Good", "Great", "Best"],
             &["Off", "30 min", "1 hour", "2 hours"],
         ];

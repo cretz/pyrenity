@@ -184,6 +184,22 @@ fn load_photo(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
     Some((img.width(), img.height(), img.into_raw()))
 }
 
+/// Opens a web page in the browser.
+fn open_url(url: &str) {
+    let result = if cfg!(target_os = "windows") {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn()
+    } else if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg(url).spawn()
+    } else {
+        std::process::Command::new("xdg-open").arg(url).spawn()
+    };
+    if let Err(e) = result {
+        eprintln!("could not open {url}: {e}");
+    }
+}
+
 /// Does what the app asked the host to do. Returns whether to switch full screen.
 fn answer_requests(app: &mut App) -> bool {
     let mut full = false;
@@ -192,7 +208,9 @@ fn answer_requests(app: &mut App) -> bool {
             pyrenity_app::menus::HostRequest::PickPhoto => {
                 // Drop a photo file onto the window to burn it. Until one is dropped, a
                 // made-up one stands in.
-                let id = app.paper.add_picture(pyrenity_app::paper::sample_photo());
+                let id = app.paper.add_picture(pyrenity_app::paper::polaroid(
+                    pyrenity_app::paper::sample_photo(),
+                ));
                 let _ = app.toss_photo(id);
             }
             pyrenity_app::menus::HostRequest::WriteNote => {
@@ -200,6 +218,7 @@ fn answer_requests(app: &mut App) -> bool {
                     .toss_note("Letting go of this year's worries, with thanks for all the good.");
             }
             pyrenity_app::menus::HostRequest::FullScreen => full = true,
+            pyrenity_app::menus::HostRequest::Open(url) => open_url(&url),
         }
     }
     full

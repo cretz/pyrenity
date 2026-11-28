@@ -137,15 +137,16 @@ mod web {
         }
 
         /// What the page is asked to do, one per line: `photo` (pick one), `note` (write
-        /// one) or `fullscreen` (go full screen, or back).
+        /// one), `fullscreen` (go full screen, or back) or `open URL` (a web page).
         pub fn take_requests(&mut self) -> String {
             self.app
                 .take_requests()
                 .iter()
                 .map(|r| match r {
-                    pyrenity_app::menus::HostRequest::PickPhoto => "photo",
-                    pyrenity_app::menus::HostRequest::WriteNote => "note",
-                    pyrenity_app::menus::HostRequest::FullScreen => "fullscreen",
+                    pyrenity_app::menus::HostRequest::PickPhoto => "photo".to_string(),
+                    pyrenity_app::menus::HostRequest::WriteNote => "note".to_string(),
+                    pyrenity_app::menus::HostRequest::FullScreen => "fullscreen".to_string(),
+                    pyrenity_app::menus::HostRequest::Open(url) => format!("open {url}"),
                 })
                 .collect::<Vec<_>>()
                 .join("\n")

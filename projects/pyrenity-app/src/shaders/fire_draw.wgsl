@@ -43,9 +43,10 @@ fn flame_ramp(x: f32, tint: vec2<f32>) -> vec3<f32> {
     let ta = clamp(tint.x, 0.0, 1.0);
     let tb = clamp(tint.y, 0.0, 1.0);
     let blue_green = mix(vec3<f32>(0.1, 0.8, 0.5), vec3<f32>(0.3, 0.6, 1.0), smoothstep(0.3, 0.9, x));
-    c = mix(c, blue_green, ta * 0.8);
-    c = mix(c, vec3<f32>(1.0, 0.1, 0.16) * (0.5 + 0.6 * x), tb * 0.85);
-    return c * (x * x * 2.2 + x * 0.3);
+    c = mix(c, blue_green * (0.5 + 0.5 * x), ta);
+    c = mix(c, vec3<f32>(1.0, 0.1, 0.16) * (0.5 + 0.5 * x), tb);
+    // Colored flames are kept below white-hot, so the color shows.
+    return c * (x * x * 2.2 + x * 0.3) * (1.0 - 0.6 * max(ta, tb));
 }
 
 fn ign(p: vec2<f32>) -> f32 {
@@ -110,7 +111,8 @@ fn fs_fire(in: FullOut) -> FireOut {
         let uvw = (p - bmin) / size;
         let s = textureSampleLevel(sca_tex, samp, uvw, 0.0);
         // Flames right at the eye fade away, so a view in close is not a wall of glow.
-        let f = s.x * smoothstep(0.03, 0.22, t);
+        let near = max(dp.box_min.w, 0.22);
+        let f = s.x * smoothstep(near * 0.15, near, t);
         if f > 0.004 || s.y > 0.004 {
             // Fine flicker on top of the grid's flow: rising, swirling noise stretched up
             // breaks the flame into tongues with dark gaps between.

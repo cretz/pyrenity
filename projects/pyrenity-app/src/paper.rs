@@ -279,3 +279,34 @@ pub fn burn_texels(s: &Sheet) -> Vec<[u8; 4]> {
         })
         .collect()
 }
+
+/// A photo as a Polaroid: the picture in an off-white frame, wider at the bottom.
+pub fn polaroid(pic: Picture) -> Picture {
+    let (w, h) = (pic.w as f32, pic.h as f32);
+    let side = (w * 0.06).round() as u32;
+    let top = (w * 0.065).round() as u32;
+    let bottom = (w * 0.27).round() as u32;
+    let (ow, oh) = (pic.w + side * 2, pic.h + top + bottom);
+    let mut rgba = vec![0u8; (ow * oh * 4) as usize];
+    for y in 0..oh {
+        for x in 0..ow {
+            let o = ((y * ow + x) * 4) as usize;
+            let inside = x >= side && x < side + pic.w && y >= top && y < top + pic.h;
+            if inside {
+                let i = (((y - top) * pic.w + (x - side)) * 4) as usize;
+                rgba[o..o + 4].copy_from_slice(&pic.rgba[i..i + 4]);
+                rgba[o + 3] = 255;
+            } else {
+                // Off-white card, faintly textured.
+                let n = pyrenity_sim::rng::hash01(x * 7919 + y * 104_729, 3);
+                let v = 238.0 + n * 8.0;
+                rgba[o] = v as u8;
+                rgba[o + 1] = (v - 2.0) as u8;
+                rgba[o + 2] = (v - 8.0) as u8;
+                rgba[o + 3] = 255;
+            }
+        }
+    }
+    let _ = h;
+    Picture { w: ow, h: oh, rgba }
+}

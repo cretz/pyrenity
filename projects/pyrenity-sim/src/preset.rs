@@ -243,7 +243,19 @@ impl World {
     pub fn build(&mut self, layout: Layout, wood: Wood) {
         let (logs, tinder) = (self.logs.len(), self.tinder.len());
         self.build_on_grate(layout, wood);
-        if self.site == crate::site::Site::Campfire {
+        if let Some(fb) = self.site.firebox()
+            && self.site != crate::site::Site::Hearth
+        {
+            let dz = fb.center_z() - MID_Z;
+            let dy = fb.grate_y - GRATE_Y;
+            for l in &mut self.logs[logs..] {
+                l.pos += Vec3::new(0.0, dy, dz);
+            }
+            for t in &mut self.tinder[tinder..] {
+                t.pos += Vec3::new(0.0, dy, dz);
+            }
+        }
+        if self.site.outdoors() {
             // No grate outdoors: the same layout, down on the ground.
             let drop = GRATE_Y + 0.012 - self.site.bed_y();
             for l in &mut self.logs[logs..] {

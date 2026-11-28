@@ -43,6 +43,10 @@ pub struct Physics {
     bodies: HashMap<u32, Body>,
     tool: Option<RigidBodyHandle>,
     site: crate::site::Site,
+    /// Unseen props holding things up while a fire is built (where a teepee's sticks
+    /// meet), as they are now.
+    props: Vec<(Vec3, f32)>,
+    prop_bodies: Vec<RigidBodyHandle>,
 }
 
 /// A snapshot keeps no physics: it is rebuilt from the logs when next needed.
@@ -89,31 +93,44 @@ impl Physics {
                 let body = w.insert_body(RigidBodyBuilder::fixed());
                 w.insert_collider(c.friction(0.9), Some(body));
             };
-            // Firebox floor, hearth and room floor (or the ground).
-            fixed(
-                &mut w,
-                ColliderBuilder::cuboid(3.0, 0.05, 3.0).translation(Vector::new(0.0, -0.05, 0.5)),
-            );
-            if self.site == crate::site::Site::Campfire {
+            if self.site.outdoors() {
+                // The ground, with the fire pit dug into it.
+                fixed(&mut w, pit_ground());
+                fixed(
+                    &mut w,
+                    ColliderBuilder::cuboid(3.0, 0.05, 3.0).translation(Vector::new(
+                        0.0,
+                        -crate::site::PIT_DEPTH - 0.06,
+                        0.5,
+                    )),
+                );
                 build_ring(&mut w, fixed);
                 self.world = Some(w);
                 self.bodies.clear();
                 self.tool = None;
+                self.prop_bodies.clear();
+                self.props.clear();
                 return self.world.as_mut().expect("just built");
             }
+            let fb = self.site.firebox().unwrap_or(Firebox::HEARTH);
+            // Firebox floor, hearth and room floor.
+            fixed(
+                &mut w,
+                ColliderBuilder::cuboid(3.0, 0.05, 3.0).translation(Vector::new(0.0, -0.05, 0.5)),
+            );
             // Back wall.
             fixed(
                 &mut w,
                 ColliderBuilder::cuboid(1.0, 1.0, 0.05).translation(Vector::new(
                     0.0,
                     1.0,
-                    -DEPTH - 0.05,
+                    -fb.depth - 0.05,
                 )),
             );
             // Splayed side walls.
             for s in [-1.0f32, 1.0] {
-                let a = Vec3::new(s * BACK_HALF_W, 0.0, -DEPTH);
-                let b = Vec3::new(s * FRONT_HALF_W, 0.0, 0.0);
+                let a = Vec3::new(s * fb.back_half_w, 0.0, -fb.depth);
+                let b = Vec3::new(s * fb.front_half_w, 0.0, 0.0);
                 let dir = (b - a).normalize();
                 let yaw = dir.x.atan2(dir.z);
                 let out = Vec3::new(s * dir.z, 0.0, -s * dir.x);
@@ -126,20 +143,20 @@ impl Physics {
             // Grate: bars front to back, the raised back, and the front rail.
             let n = 9;
             for i in 0..n {
-                let x = -GRATE_HALF_W + i as f32 / (n - 1) as f32 * GRATE_HALF_W * 2.0;
+                let x = -fb.grate_half_w + i as f32 / (n - 1) as f32 * fb.grate_half_w * 2.0;
                 fixed(
                     &mut w,
                     ColliderBuilder::capsule_from_endpoints(
-                        Vector::new(x, GRATE_Y, GRATE_FRONT + 0.015),
-                        Vector::new(x, GRATE_Y, GRATE_BACK),
+                        Vector::new(x, fb.grate_y, fb.grate_front + 0.015),
+                        Vector::new(x, fb.grate_y, fb.grate_back),
                         0.011,
                     ),
                 );
                 fixed(
                     &mut w,
                     ColliderBuilder::capsule_from_endpoints(
-                        Vector::new(x, GRATE_Y, GRATE_BACK),
-                        Vector::new(x, GRATE_Y + 0.16, GRATE_BACK - 0.05),
+                        Vector::new(x, fb.grate_y, fb.grate_back),
+                        Vector::new(x, fb.grate_y + 0.16, fb.grate_back - 0.05),
                         0.011,
                     ),
                 );
@@ -147,23 +164,23 @@ impl Physics {
             // The firebox's front edge: a low step, so nothing rolls out onto the hearth.
             fixed(
                 &mut w,
-                ColliderBuilder::cuboid(FRONT_HALF_W, 0.015, 0.01)
+                ColliderBuilder::cuboid(fb.front_half_w, 0.015, 0.01)
                     .translation(Vector::new(0.0, 0.015, 0.0)),
             );
             // An iron lip under the grate's front, so nothing slides out underneath.
             fixed(
                 &mut w,
-                ColliderBuilder::cuboid(GRATE_HALF_W + 0.02, GRATE_Y * 0.5, 0.004)
-                    .translation(Vector::new(0.0, GRATE_Y * 0.5, GRATE_FRONT + 0.02)),
+                ColliderBuilder::cuboid(fb.grate_half_w + 0.02, fb.grate_y * 0.5, 0.004)
+                    .translation(Vector::new(0.0, fb.grate_y * 0.5, fb.grate_front + 0.02)),
             );
             // Cross bars, so sticks lying along the bars do not slip through, and a low
             // front rail under the high one.
-            for z in [GRATE_FRONT - 0.09, GRATE_BACK + 0.09, GRATE_FRONT] {
+            for z in [fb.grate_front - 0.09, fb.grate_back + 0.09, fb.grate_front] {
                 fixed(
                     &mut w,
                     ColliderBuilder::capsule_from_endpoints(
-                        Vector::new(-GRATE_HALF_W, GRATE_Y + 0.004, z),
-                        Vector::new(GRATE_HALF_W, GRATE_Y + 0.004, z),
+                        Vector::new(-fb.grate_half_w, fb.grate_y + 0.004, z),
+                        Vector::new(fb.grate_half_w, fb.grate_y + 0.004, z),
                         0.009,
                     ),
                 );
@@ -171,8 +188,8 @@ impl Physics {
             fixed(
                 &mut w,
                 ColliderBuilder::capsule_from_endpoints(
-                    Vector::new(-GRATE_HALF_W - 0.02, GRATE_RAIL_Y, GRATE_FRONT),
-                    Vector::new(GRATE_HALF_W + 0.02, GRATE_RAIL_Y, GRATE_FRONT),
+                    Vector::new(-fb.grate_half_w - 0.02, fb.rail_y(), fb.grate_front),
+                    Vector::new(fb.grate_half_w + 0.02, fb.rail_y(), fb.grate_front),
                     0.014,
                 ),
             );
@@ -180,12 +197,14 @@ impl Physics {
             // the hearth. (Logs carried out by hand pass through it.)
             fixed(
                 &mut w,
-                ColliderBuilder::cuboid(FRONT_HALF_W, 0.25, 0.01)
+                ColliderBuilder::cuboid(fb.front_half_w, 0.25, 0.01)
                     .translation(Vector::new(0.0, 0.25, 0.02)),
             );
             self.world = Some(w);
             self.bodies.clear();
             self.tool = None;
+            self.prop_bodies.clear();
+            self.props.clear();
         }
         self.world.as_mut().expect("just built")
     }
@@ -262,6 +281,24 @@ impl Physics {
                 }
             }
         }
+    }
+
+    /// Sets the unseen props (center, radius). Only rebuilt when they change.
+    pub fn set_props(&mut self, props: &[(Vec3, f32)]) {
+        if props == self.props.as_slice() && self.world.is_some() {
+            return;
+        }
+        self.build();
+        let w = self.world.as_mut().expect("built");
+        for h in self.prop_bodies.drain(..) {
+            w.remove_body(h);
+        }
+        for &(c, r) in props {
+            let h = w.insert_body(RigidBodyBuilder::fixed().translation(v(c)));
+            w.insert_collider(ColliderBuilder::ball(r).friction(1.0), Some(h));
+            self.prop_bodies.push(h);
+        }
+        self.props = props.to_vec();
     }
 
     /// Moves the poker (tip and direction back along it), or takes it away.
@@ -366,4 +403,43 @@ fn build_ring(w: &mut PhysicsWorld, fixed: impl Fn(&mut PhysicsWorld, ColliderBu
             ColliderBuilder::capsule_from_endpoints(v(p), v(p + Vec3::Y * 0.5), 0.02),
         );
     }
+}
+
+/// The ground round a campfire as a mesh: flat, with the shallow pit dug in the middle.
+fn pit_ground() -> ColliderBuilder {
+    use crate::site::{BED_CENTER, Site};
+    let rings = 14;
+    let segs = 32;
+    let mut verts = vec![v(Vec3::new(
+        BED_CENTER.x,
+        Site::Campfire.ground_y(BED_CENTER.x, BED_CENTER.z),
+        BED_CENTER.z,
+    ))];
+    for i in 1..=rings {
+        let r = 1.6 * (i as f32 / rings as f32).powf(1.4);
+        for j in 0..segs {
+            let a = j as f32 / segs as f32 * std::f32::consts::TAU;
+            let (x, z) = (BED_CENTER.x + a.cos() * r, BED_CENTER.z + a.sin() * r);
+            verts.push(v(Vec3::new(x, Site::Campfire.ground_y(x, z), z)));
+        }
+    }
+    let mut tris = Vec::new();
+    for j in 0..segs {
+        let a = 1 + j;
+        let b = 1 + (j + 1) % segs;
+        tris.push([0, b as u32, a as u32]);
+    }
+    for i in 0..rings - 1 {
+        for j in 0..segs {
+            let a = 1 + i * segs + j;
+            let b = 1 + i * segs + (j + 1) % segs;
+            let c = a + segs;
+            let d = b + segs;
+            tris.push([a as u32, b as u32, d as u32]);
+            tris.push([a as u32, d as u32, c as u32]);
+        }
+    }
+    ColliderBuilder::trimesh(verts, tris).unwrap_or_else(|_| {
+        ColliderBuilder::cuboid(3.0, 0.05, 3.0).translation(Vector::new(0.0, -0.05, 0.5))
+    })
 }

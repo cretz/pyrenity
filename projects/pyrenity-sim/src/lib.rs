@@ -43,6 +43,10 @@ pub struct Settings {
     pub time_scale: f32,
     /// Whether the computer tends the fire.
     pub auto_tend: bool,
+    /// Photos, notes and treats go at real speed whatever the time scale.
+    pub treats_real_time: bool,
+    /// Nothing burns (while a fire is being built): things still move and settle.
+    pub paused: bool,
 }
 
 impl Default for Settings {
@@ -50,6 +54,8 @@ impl Default for Settings {
         Settings {
             time_scale: 1.0,
             auto_tend: false,
+            treats_real_time: true,
+            paused: false,
         }
     }
 }
@@ -59,6 +65,9 @@ impl Default for Settings {
 pub struct World {
     /// Where the fire is: the fireplace, or a campfire.
     pub site: site::Site,
+    /// Unseen props holding things up while building (center, radius): where leaning
+    /// sticks meet. Gone once the fire is lit.
+    pub props: Vec<(Vec3, f32)>,
     /// Sim seconds burned so far.
     pub time: f64,
     /// Burn ticks so far.
@@ -110,6 +119,7 @@ impl World {
     pub fn new(seed: u64) -> World {
         World {
             site: site::Site::Hearth,
+            props: Vec::new(),
             time: 0.0,
             ticks: 0,
             logs: Vec::new(),
@@ -189,6 +199,7 @@ impl World {
     /// Moves what moves by `dt` real seconds.
     pub fn step_motion(&mut self, dt: f32) {
         self.tool = self.step_actions(dt);
+        self.physics.set_props(&self.props);
         self.physics.sync_in(&mut self.logs);
         self.physics.set_tool(self.tool);
         self.physics.step();
@@ -215,6 +226,10 @@ impl World {
 
     /// One burn tick: BURN_TICK real seconds, time scale sim seconds.
     pub fn tick(&mut self) {
+        if self.settings.paused {
+            self.ticks += 1;
+            return;
+        }
         let sim_dt = BURN_TICK * self.settings.time_scale.max(0.0);
         let steps = (sim_dt / MAX_STEP).ceil().max(1.0) as usize;
         let dt = sim_dt / steps as f32;
@@ -222,6 +237,25 @@ impl World {
         for _ in 0..steps {
             self.burn_step(dt);
         }
+        // Paper burns at its own pace, real time unless asked otherwise.
+        let paper_dt = if self.settings.treats_real_time {
+            BURN_TICK
+        } else {
+            sim_dt
+        };
+        let steps = (paper_dt / MAX_STEP).ceil().max(1.0) as usize;
+        for _ in 0..steps {
+            for s in &mut self.sheets {
+                s.step_burn(
+                    &self.air,
+                    paper_dt / steps as f32,
+                    &mut self.rng,
+                    &mut self.events,
+                    &mut self.flakes,
+                );
+            }
+        }
+        self.sheets.retain(|s| !s.done());
         self.ticks += 1;
         self.step_treats(sim_dt, BURN_TICK);
         self.tend();
@@ -263,7 +297,7 @@ impl World {
                 let q = t.power();
                 pilots.push(Pilot {
                     at: t.pos,
-                    radius: t.kind.size() * 1.4,
+                    radius: t.size() * 1.4,
                     height: (0.235 * (q / 1000.0).powf(0.4)).clamp(0.05, 0.5),
                     left: 0.0,
                     flux: 45_000.0 * t.flame,
@@ -297,16 +331,6 @@ impl World {
         let pilots = &self.pilots;
         let events = &mut self.events;
         self.tinder.retain_mut(|t| t.step(air, pilots, dt, events));
-        for s in &mut self.sheets {
-            s.step_burn(
-                &self.air,
-                dt,
-                &mut self.rng,
-                &mut self.events,
-                &mut self.flakes,
-            );
-        }
-        self.sheets.retain(|s| !s.done());
         for (p, kg) in out.spall {
             self.coals.drop(p, kg, 650.0);
         }
@@ -432,6 +456,7 @@ impl World {
     pub fn settle(&mut self, secs: f32) {
         let steps = (secs / MOTION_STEP) as usize;
         for _ in 0..steps {
+            self.physics.set_props(&self.props);
             self.physics.sync_in(&mut self.logs);
             self.physics.step();
             self.physics.sync_out(&mut self.logs);

@@ -199,3 +199,27 @@ fn a_campfire_builds_on_the_ground_and_burns() {
         assert!(w.power() > 3000.0, "{layout:?} burns at only {}", w.power());
     }
 }
+
+#[test]
+fn every_site_builds_every_layout_and_burns() {
+    for site in pyrenity_sim::site::Site::ALL {
+        for layout in Layout::ALL {
+            let mut w = World::new(21);
+            w.apply(&Command::SetSite { site }).unwrap();
+            w.apply(&Command::Build {
+                layout,
+                wood: Wood::Oak,
+                warm: Some(600.0),
+            })
+            .unwrap();
+            for l in &w.logs {
+                assert!(
+                    w.site.inside(l.pos, 0.03),
+                    "{site:?} {layout:?}: log at {:?}",
+                    l.pos
+                );
+            }
+            assert!(w.power() > 2500.0, "{site:?} {layout:?}: {} W", w.power());
+        }
+    }
+}

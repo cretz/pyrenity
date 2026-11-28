@@ -52,6 +52,7 @@ impl World {
                 let _ = self.apply(&Command::AddTinder {
                     kind: crate::tinder::TinderKind::Paper,
                     pos: at,
+                    scale: 1.0,
                 });
                 self.light(at, 8.0);
             }
@@ -136,8 +137,12 @@ impl World {
             (-0.08, crate::tinder::TinderKind::Paper),
             (0.08, crate::tinder::TinderKind::Paper),
         ] {
-            let at = Vec3::new(cx + dx, y, -0.2);
-            let _ = self.apply(&Command::AddTinder { kind, pos: at });
+            let at = Vec3::new(cx + dx, y, self.site.center().z + 0.015);
+            let _ = self.apply(&Command::AddTinder {
+                kind,
+                pos: at,
+                scale: 1.0,
+            });
             self.light(at, 10.0);
         }
         // Wake the coals.

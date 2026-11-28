@@ -15,8 +15,10 @@ struct Globals {
     ambient: vec4<f32>,
     // x exposure, y fire power 0 to 1ish, z quality tier, w frame count.
     misc: vec4<f32>,
-    // x where the fire is: 0 fireplace, 1 campfire.
+    // x where the fire is: 0 fireplace, 1 campfire; y how many occluders.
     site: vec4<f32>,
+    // Logs casting shadows: (end a, radius), (end b, 0) pairs.
+    occluders: array<vec4<f32>, 32>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -160,11 +162,22 @@ fn glow_color(t: f32) -> vec3<f32> {
 // through the opening in front of it, and not at all behind the chimney breast.
 fn aperture(p: vec3<f32>, lp: vec3<f32>) -> f32 {
     // Outdoors nothing is in the way.
-    if g.site.x > 0.5 {
+    if g.site.x > 0.5 && g.site.x < 2.5 {
         return 1.0;
     }
-    let hw = mix(BACK_HALF_W, FRONT_HALF_W, clamp((p.z + DEPTH) / DEPTH, 0.0, 1.0));
-    if p.z < 0.02 && p.z > -DEPTH - 0.02 && abs(p.x) < hw + 0.02 && p.y < 1.0 && p.y > -0.02 {
+    // The castle's great firebox, or the cozy one.
+    var depth = DEPTH;
+    var back = BACK_HALF_W;
+    var front = FRONT_HALF_W;
+    var opening = OPENING_H;
+    if g.site.x > 2.5 {
+        depth = 0.6;
+        back = 0.48;
+        front = 0.58;
+        opening = 1.0;
+    }
+    let hw = mix(back, front, clamp((p.z + depth) / depth, 0.0, 1.0));
+    if p.z < 0.02 && p.z > -depth - 0.02 && abs(p.x) < hw + 0.02 && p.y < opening + 0.25 && p.y > -0.02 {
         return 1.0;
     }
     if p.z < 0.0 {
@@ -172,10 +185,57 @@ fn aperture(p: vec3<f32>, lp: vec3<f32>) -> f32 {
     }
     let t = (0.0 - p.z) / (lp.z - p.z);
     let hit = mix(p, lp, t);
-    let dx = FRONT_HALF_W - abs(hit.x);
-    let dy = min(hit.y - 0.0, OPENING_H - hit.y);
+    let dx = front - abs(hit.x);
+    let dy = min(hit.y - 0.0, opening - hit.y);
     let soft = 0.015 + 0.06 * (1.0 - t);
     return smoothstep(-soft, soft, min(dx, dy));
+}
+
+// Closest distance between segments p0-p1 and q0-q1.
+fn seg_seg(p0: vec3<f32>, p1: vec3<f32>, q0: vec3<f32>, q1: vec3<f32>) -> f32 {
+    let d1 = p1 - p0;
+    let d2 = q1 - q0;
+    let r = p0 - q0;
+    let a = dot(d1, d1);
+    let e = dot(d2, d2);
+    let f = dot(d2, r);
+    let c = dot(d1, r);
+    let b = dot(d1, d2);
+    let den = a * e - b * b;
+    var s = 0.0;
+    if den > 1e-8 {
+        s = clamp((b * f - c * e) / den, 0.0, 1.0);
+    }
+    var t = (b * s + f) / max(e, 1e-8);
+    if t < 0.0 {
+        t = 0.0;
+        s = clamp(-c / max(a, 1e-8), 0.0, 1.0);
+    } else if t > 1.0 {
+        t = 1.0;
+        s = clamp((b - c) / max(a, 1e-8), 0.0, 1.0);
+    }
+    return length((p0 + d1 * s) - (q0 + d2 * t));
+}
+
+// How much of a fire light at `lp` reaches `p` past the logs: soft shadows, wider the
+// farther the shadowed spot is from the log.
+fn log_shadow(p: vec3<f32>, lp: vec3<f32>) -> f32 {
+    let n = i32(g.site.y);
+    var vis = 1.0;
+    for (var k = 0; k < n; k++) {
+        let a = g.occluders[k * 2];
+        let b = g.occluders[k * 2 + 1];
+        let r = a.w;
+        // A point on (or in) this log does not shadow itself.
+        let to_p = seg_seg(p, p, a.xyz, b.xyz);
+        if to_p < r * 1.3 {
+            continue;
+        }
+        let d = seg_seg(p, lp, a.xyz, b.xyz);
+        let soft = r * 0.4 + 0.08 * to_p;
+        vis *= smoothstep(r - soft * 0.5, r + soft, d);
+    }
+    return vis;
 }
 
 // Fire light at a surface point: (diffuse, specular) for a surface with normal `n`,
@@ -200,7 +260,7 @@ fn fire_light(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, shine: f32) -> Lit {
         let ld = l * inverseSqrt(d2);
         let soft = g.light_pos[i].w;
         let atten = 1.0 / (d2 + soft * soft);
-        let vis = aperture(p, lp);
+        let vis = aperture(p, lp) * log_shadow(p, lp);
         // A little wrap: firelight is broad and soft.
         let ndl = max((dot(n, ld) + 0.15) / 1.15, 0.0);
         out.diffuse += col * (ndl * atten * vis);

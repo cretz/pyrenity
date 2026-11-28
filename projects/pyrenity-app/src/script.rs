@@ -8,7 +8,8 @@
 //!   expect-power MIN [MAX]   (fails the script when the fire's power is outside)
 //!   do ACTION   (poke, roll, move, take-out, log, kindling, tinder, match, bellows, salt,
 //!   marshmallow, photo, note: shows its ghost)   aim X Y   (pixels)   turn   confirm
-//!   cancel   building on|off   orbit DX DY   zoom F   reset-view
+//!   cancel   building on|light|back|light-all|done|cancel   lean on|off   tinder-size N
+//!   orbit DX DY   zoom F   reset-view
 //! Host commands the host carries out: shot NAME, size W H, quit.
 
 use glam::{Quat, Vec3};
@@ -193,6 +194,7 @@ impl App {
                     "tend" => Panel::Tend,
                     "music" => Panel::Music,
                     "settings" => Panel::Settings,
+                    "about" => Panel::About,
                     _ => Panel::None,
                 };
                 self.ui.pointer_move(glam::Vec2::new(1.0, 1.0));
@@ -212,7 +214,9 @@ impl App {
                     "salt" => Action::Salt,
                     "marshmallow" => Action::Marshmallow,
                     "photo" => Action::Photo {
-                        image: self.paper.add_picture(crate::paper::sample_photo()),
+                        image: self
+                            .paper
+                            .add_picture(crate::paper::polaroid(crate::paper::sample_photo())),
                     },
                     "note" => Action::Note {
                         note: self
@@ -241,7 +245,22 @@ impl App {
                 self.confirm();
             }
             "cancel" => self.end_action(),
-            "building" => self.tending.building = w(1) != "off",
+            "building" => match w(1) {
+                "off" | "done" => self.finish_build(),
+                "cancel" => self.cancel_build(),
+                "light" => self.start_lighting(),
+                "back" => self.back_to_build(),
+                "light-all" => self.light_all(),
+                _ => self.start_build(),
+            },
+            "lean" => {
+                self.tending.lean = w(1) != "off";
+                self.tending.stale = true;
+            }
+            "tinder-size" => {
+                self.tending.tinder_size = num(words, 1)? as u32;
+                self.tending.stale = true;
+            }
             "orbit" => {
                 let (dx, dy) = (num(words, 1)?, num(words, 2)?);
                 let cam = self.camera;
@@ -290,7 +309,9 @@ impl App {
             "photo" => {
                 let id = match words.get(1).and_then(|w| w.parse().ok()) {
                     Some(id) => id,
-                    None => self.paper.add_picture(crate::paper::sample_photo()),
+                    None => self
+                        .paper
+                        .add_picture(crate::paper::polaroid(crate::paper::sample_photo())),
                 };
                 self.toss_photo(id)?;
                 self.update_ghosts(0.0);

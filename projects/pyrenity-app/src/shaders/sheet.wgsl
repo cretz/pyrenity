@@ -32,6 +32,22 @@ fn vs_main(in: VsIn) -> VsOut {
     return o;
 }
 
+// A photo or note about to be laid on: its picture, pale and see-through, with a soft
+// glowing edge, like the other ghosts.
+@fragment
+fn fs_ghost(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let layer = i32(in.info.x + 0.5);
+    var col = textureSampleLevel(pictures, samp, in.uv * in.info.yz, layer, 0.0).rgb;
+    if !front {
+        col = vec3<f32>(0.9);
+    }
+    let edge = min(min(in.uv.x, 1.0 - in.uv.x), min(in.uv.y, 1.0 - in.uv.y));
+    let rim = 1.0 - smoothstep(0.0, 0.06, edge);
+    let pulse = 0.8 + 0.2 * sin(g.eye.w * 3.5);
+    let c = col * 0.55 + vec3<f32>(1.0, 0.9, 0.72) * (0.25 + 1.2 * rim) * pulse;
+    return vec4<f32>(c, 0.5 + 0.4 * rim);
+}
+
 @fragment
 fn fs_main(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let layer = i32(in.info.x + 0.5);

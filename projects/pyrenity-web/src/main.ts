@@ -245,6 +245,7 @@ async function main() {
     for (const ask of asks.split("\n")) {
       if (ask === "photo") photoInput.click();
       if (ask === "fullscreen") toggleFullScreen(web);
+      if (ask.startsWith("open ")) window.open(ask.slice(5), "_blank", "noopener");
       if (ask === "note") {
         noteDialog.classList.remove("hidden");
         noteText.focus();

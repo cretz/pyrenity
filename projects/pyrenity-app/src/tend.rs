@@ -44,9 +44,8 @@ impl Action {
             Action::Move => "Move a log",
             Action::TakeOut => "Take a log out",
             Action::AddLog => "Add a log",
-            Action::Kindling => "Add kindling",
-            Action::Tinder => "Add tinder",
-            Action::Match => "Strike a match",
+            Action::Kindling | Action::Tinder => "Add tinder or kindling",
+            Action::Match => "Light the fire",
             Action::Bellows => "Bellows",
             Action::Salt => "Colorful salt",
             Action::Marshmallow => "Roast a marshmallow",
@@ -135,7 +134,17 @@ pub struct Tending {
     pub size: u32,
     pub damp: bool,
     pub tinder: TinderKind,
+    /// Tinder and kindling size: 0 small, 1 medium, 2 large.
+    pub tinder_size: u32,
+    /// Logs and kindling leaning in (for a teepee), rather than lying.
+    pub lean: bool,
+    /// A long lighter rather than a match.
+    pub lighter: bool,
+    /// The lighting step after building: nothing burned before it.
+    pub lighting: bool,
     pub salt: Salt,
+    /// Where a log ghost is drawn, gliding after where it should be.
+    shown: Option<(Vec3, Quat)>,
     since_settle: f32,
     last_poke: f32,
 }
@@ -157,7 +166,12 @@ impl Default for Tending {
             size: 1,
             damp: false,
             tinder: TinderKind::Paper,
+            tinder_size: 1,
+            lean: false,
+            lighter: false,
+            lighting: false,
             salt: Salt::Copper,
+            shown: None,
             since_settle: 0.0,
             last_poke: -10.0,
         }
@@ -179,6 +193,68 @@ impl Tending {
         };
         (r, 0.32 + r * 1.5)
     }
+
+    /// Radius and length of kindling of the chosen size.
+    pub fn kindling_dims(&self) -> (f32, f32) {
+        match self.tinder_size {
+            0 => (0.022, 0.24),
+            2 => (0.04, 0.36),
+            _ => (0.03, 0.3),
+        }
+    }
+
+    /// Tinder's size, 1 the usual.
+    pub fn tinder_scale(&self) -> f32 {
+        match self.tinder_size {
+            0 => 0.7,
+            2 => 1.7,
+            _ => 1.0,
+        }
+    }
+}
+
+/// How high the pile may go before it would topple, by site.
+fn height_cap(world: &World) -> f32 {
+    match world.site {
+        pyrenity_sim::site::Site::Hearth => 0.42,
+        pyrenity_sim::site::Site::Castle => 0.55,
+        pyrenity_sim::site::Site::Campfire | pyrenity_sim::site::Site::Beach => 0.55,
+    }
+}
+
+/// How full of wood the fire is, 0 to 1 (1 is full).
+pub fn fullness(world: &World) -> f32 {
+    let vol: f32 = world
+        .logs
+        .iter()
+        .map(|l| std::f32::consts::PI * l.radius * l.radius * l.length * l.remaining())
+        .sum();
+    let k = match world.site {
+        pyrenity_sim::site::Site::Hearth => 1.0,
+        pyrenity_sim::site::Site::Castle => 2.2,
+        pyrenity_sim::site::Site::Campfire | pyrenity_sim::site::Site::Beach => 2.6,
+    };
+    (vol / (MAX_WOOD_M3 * k)).max(world.logs.len() as f32 / (MAX_LOGS as f32 * k))
+}
+
+/// A log spot kept so the whole log (not just its middle) stays inside, for a log of
+/// half length `half` and radius `r` lying along `yaw`.
+fn keep_log_in(world: &World, p: Vec3, yaw: f32, half: f32, r: f32) -> Vec3 {
+    let ex = yaw.cos().abs() * half + r;
+    let ez = yaw.sin().abs() * half + r;
+    let q = match world.site {
+        pyrenity_sim::site::Site::Hearth | pyrenity_sim::site::Site::Castle => {
+            let fb = world.site.firebox().unwrap_or(Firebox::HEARTH);
+            let z = p.z.clamp(-fb.depth + ez + 0.02, -0.03 - ez * 0.5);
+            let hw = (fb.half_width_at(z) - ex - 0.02).max(0.0);
+            Vec3::new(p.x.clamp(-hw, hw), p.y, z)
+        }
+        pyrenity_sim::site::Site::Campfire | pyrenity_sim::site::Site::Beach => {
+            world.site.clamp_xz(p, ex.max(ez) + 0.02)
+        }
+    };
+    let (h, _) = world.support.at(q.x, q.z);
+    Vec3::new(q.x, h, q.z)
 }
 
 /// How much wood the fireplace holds before it is full.
@@ -187,16 +263,7 @@ const MAX_LOGS: usize = 16;
 
 /// Whether there is room for another log. A campfire's ring holds far more.
 pub fn room_for_log(world: &World) -> bool {
-    let vol: f32 = world
-        .logs
-        .iter()
-        .map(|l| std::f32::consts::PI * l.radius * l.radius * l.length * l.remaining())
-        .sum();
-    let k = match world.site {
-        pyrenity_sim::site::Site::Hearth => 1.0,
-        pyrenity_sim::site::Site::Campfire => 2.6,
-    };
-    vol < MAX_WOOD_M3 * k && (world.logs.len() as f32) < MAX_LOGS as f32 * k
+    fullness(world) < 1.0
 }
 
 /// Where a ray first enters a log: (log id, distance).
@@ -313,7 +380,7 @@ impl App {
             }
         }
         // Outdoors the ring is wider: further back and higher.
-        if self.world.site == pyrenity_sim::site::Site::Campfire && !paper && !close {
+        if self.world.site.outdoors() && !paper && !close {
             c.eye = if aspect < 1.2 {
                 Vec3::new(0.0, 1.55, 1.55)
             } else {
@@ -338,8 +405,12 @@ impl App {
     /// Starts doing something: its ghost shows at once, somewhere sensible.
     pub fn begin(&mut self, action: Action) {
         self.world.rebuild_support();
+        if self.follow.is_none() {
+            self.rig = None;
+        }
         let t = &mut self.tending;
         t.action = Some(action);
+        t.shown = None;
         t.yaw = None;
         t.target = None;
         t.settled = None;
@@ -360,7 +431,7 @@ impl App {
                 .find(|t| t.flame <= 0.0)
                 .map(|t| t.pos)
                 .unwrap_or_else(|| bed(0.0, -0.12)),
-            Action::Tinder => bed(0.0, -0.18),
+            Action::Tinder | Action::Kindling => bed(0.0, -0.18),
             // Paper goes on the crest of the front log (or the front of the bed), where it
             // can be watched as it goes.
             Action::Photo { .. } | Action::Note { .. } => {
@@ -408,9 +479,14 @@ impl App {
         self.tending.settled = None;
         self.tending.problem = None;
         self.tending.dragging = false;
+        self.tending.shown = None;
         self.ghosts.clear();
         self.ghost_mesh = None;
         self.view.highlight = None;
+        // Back to the usual view, whatever was steered while doing it.
+        if self.follow.is_none() {
+            self.rig = None;
+        }
     }
 
     /// The pointer pressed or moved to `p` on the fire while doing something.
@@ -440,7 +516,8 @@ impl App {
                     return;
                 }
                 if self.tending.target.is_some() {
-                    self.tending.spot = Some(pick_bed(&self.world, from, dir));
+                    let p = pick_bed(&self.world, from, dir);
+                    self.tending.spot = Some(self.log_spot(p));
                     self.tending.stale = true;
                 }
             }
@@ -460,11 +537,26 @@ impl App {
                 }
             }
             _ => {
-                self.tending.spot = Some(pick_bed(&self.world, from, dir));
+                let p = pick_bed(&self.world, from, dir);
+                let p = if action.is_log() { self.log_spot(p) } else { p };
+                self.tending.spot = Some(p);
                 self.tending.stale = true;
             }
         }
         self.refresh_problem();
+    }
+
+    /// A spot for the log ghost, kept so the whole log stays inside.
+    fn log_spot(&self, p: Vec3) -> Vec3 {
+        let Some(log) = self.ghost_log(p) else {
+            return p;
+        };
+        if self.tending.lean {
+            return p;
+        }
+        let a = log.rot * Vec3::X;
+        let yaw = (-a.z).atan2(a.x);
+        keep_log_in(&self.world, p, yaw, log.length * 0.5, log.radius)
     }
 
     /// Turns a log ghost another eighth of the way round.
@@ -494,15 +586,18 @@ impl App {
                     0.1,
                 )
             }
-            Action::Kindling => Log::new(
-                u32::MAX,
-                kindling_wood(self.tending.wood),
-                Shape::Quarter,
-                0.03,
-                0.3,
-                78,
-                0.08,
-            ),
+            Action::Kindling => {
+                let (r, len) = self.tending.kindling_dims();
+                Log::new(
+                    u32::MAX,
+                    kindling_wood(self.tending.wood),
+                    Shape::Quarter,
+                    r,
+                    len,
+                    78,
+                    0.08,
+                )
+            }
             Action::Move => {
                 let id = self.tending.target?;
                 let l = self.world.logs.iter().find(|l| l.id == id)?.clone();
@@ -521,7 +616,54 @@ impl App {
         };
         log.rot = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(roll);
         log.pos = spot + Vec3::Y * (log.radius + 0.03);
+        if self.tending.lean {
+            // Foot at the spot, leaning in toward the middle of the fire (turned by hand
+            // if wanted), as for a teepee: up to where the sticks meet.
+            let c = self.world.site.center();
+            let mut inward = Vec3::new(c.x - spot.x, 0.0, c.z - spot.z);
+            let d = inward.length().max(0.06);
+            if inward.length() < 0.03 {
+                inward = Vec3::NEG_Z;
+            }
+            let inward =
+                Quat::from_rotation_y(self.tending.yaw.unwrap_or(0.0)) * inward.normalize();
+            let (prop, pr) = self.lean_prop(spot);
+            let rise = ((prop.y + pr - spot.y) / d)
+                .atan()
+                .clamp(30f32.to_radians(), 75f32.to_radians());
+            let axis = (inward * rise.cos() + Vec3::Y * rise.sin()).normalize();
+            log.rot = Quat::from_rotation_arc(Vec3::X, axis) * Quat::from_rotation_x(roll);
+            log.pos = spot + axis * (log.length * 0.5) + Vec3::Y * (log.radius + 0.01);
+        }
         Some(log)
+    }
+
+    /// Where leaning sticks meet: the prop already there, or where one would go for a
+    /// stick with its foot at `spot` (center, radius).
+    fn lean_prop(&self, spot: Vec3) -> (Vec3, f32) {
+        if let Some(&p) = self.world.props.first() {
+            return p;
+        }
+        let c = self.world.site.center();
+        let _ = spot;
+        (Vec3::new(c.x, self.world.site.bed_y() + 0.2, c.z), 0.025)
+    }
+
+    /// Why a leaning stick can't go here, if it can't: it must reach where sticks meet.
+    fn lean_problem(&self) -> Option<&'static str> {
+        let spot = self.tending.spot?;
+        let log = self.ghost_log(spot)?;
+        let c = self.world.site.center();
+        let d = Vec3::new(c.x - spot.x, 0.0, c.z - spot.z).length();
+        if d < 0.04 {
+            return Some("Too close to the middle to lean. Move it out a little.");
+        }
+        let (prop, pr) = self.lean_prop(spot);
+        let reach = Vec3::new(d, prop.y + pr - spot.y, 0.0).length();
+        if reach > log.length * 0.95 {
+            return Some("Too far out to reach the middle. Move it closer.");
+        }
+        None
     }
 
     fn refresh_problem(&mut self) {
@@ -538,6 +680,9 @@ impl App {
             {
                 Some("There are no logs yet.")
             }
+            Some(Action::AddLog | Action::Kindling) if t.lean && self.lean_problem().is_some() => {
+                self.lean_problem()
+            }
             Some(a) if a.is_log() => match t.settled {
                 Some((pos, _))
                     if !self.world.site.inside(pos, -0.02)
@@ -545,6 +690,12 @@ impl App {
                             && pos.z > -0.03) =>
                 {
                     Some("It would roll out from there.")
+                }
+                Some((pos, _)) if pos.y > height_cap(&self.world) => {
+                    Some("Too high: the pile would topple. Try lower down.")
+                }
+                Some((_, rot)) if !t.lean && (rot * Vec3::X).y.abs() > 0.6 => {
+                    Some("It would stand on end there. Try another spot.")
                 }
                 _ => None,
             },
@@ -581,7 +732,22 @@ impl App {
             let due = !self.tending.dragging || self.tending.since_settle > 0.35;
             if self.tending.stale && due {
                 self.world.rebuild_support();
-                let settled = settle_preview(&self.world, log.clone());
+                // Leaning: against where the sticks meet, held there while building.
+                let mut w = self.world.clone();
+                if self.tending.lean && w.props.is_empty() {
+                    w.props.push(self.lean_prop(spot));
+                }
+                let mut settled = settle_preview(&w, log.clone());
+                // Stood on end: try it set down lower and turned across.
+                if !self.tending.lean && (settled.1 * Vec3::X).y.abs() > 0.6 {
+                    let mut again = log.clone();
+                    again.pos = spot + Vec3::Y * (log.radius + 0.004);
+                    again.rot = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2) * log.rot;
+                    let other = settle_preview(&w, again);
+                    if (other.1 * Vec3::X).y.abs() < 0.6 {
+                        settled = other;
+                    }
+                }
                 self.tending.settled = Some(settled);
                 self.tending.stale = self.tending.dragging;
                 self.tending.since_settle = 0.0;
@@ -593,6 +759,15 @@ impl App {
                 log.pos = pos;
                 log.rot = rot;
             }
+            // Glide to it rather than jump.
+            let k = 1.0 - (-dt * 16.0).exp();
+            let (pos, rot) = match self.tending.shown {
+                Some((p, r)) if dt > 0.0 => (p.lerp(log.pos, k), r.slerp(log.rot, k)),
+                _ => (log.pos, log.rot),
+            };
+            self.tending.shown = Some((pos, rot));
+            log.pos = pos;
+            log.rot = rot;
             let mark = if self.tending.problem.is_some() {
                 3.0
             } else {
@@ -621,8 +796,20 @@ impl App {
             Action::Match => {
                 let tip = spot + Vec3::Y * 0.015;
                 let back = Vec3::new(0.25, 0.5, 1.0).normalize();
-                m.rod(tip, tip + back * 0.07, 0.0025, 6, mat::STICK);
-                m.tinted_sphere(tip, 0.005, 0.0, 0.7);
+                if self.tending.lighter {
+                    // A long lighter: a slim wand and a grip.
+                    m.rod(tip, tip + back * 0.22, 0.004, 8, mat::BRASS);
+                    m.tinted_box(
+                        tip + back * 0.28,
+                        Vec3::new(0.012, 0.018, 0.06),
+                        Quat::from_rotation_arc(Vec3::Z, back),
+                        0.58,
+                        0.5,
+                    );
+                } else {
+                    m.rod(tip, tip + back * 0.07, 0.0025, 6, mat::STICK);
+                    m.tinted_sphere(tip, 0.005, 0.0, 0.7);
+                }
             }
             Action::Bellows => {
                 let nozzle = spot + Vec3::new(0.0, 0.03, 0.07);
@@ -655,7 +842,17 @@ impl App {
                 }
             }
             Action::Tinder => {
-                crate::meshgen::tinder(&mut m, self.tending.tinder, spot, Quat::IDENTITY, 0.0, 7);
+                let scale = self.tending.tinder_scale();
+                let at = spot + Vec3::Y * self.tending.tinder.size() * scale * 0.35;
+                crate::meshgen::tinder(
+                    &mut m,
+                    self.tending.tinder,
+                    at,
+                    Quat::IDENTITY,
+                    0.0,
+                    7,
+                    scale,
+                );
             }
             Action::Photo { .. } | Action::Note { .. } => {
                 // The paper itself is drawn as a ghost sheet (see `ghost_sheet`).
@@ -740,6 +937,13 @@ impl App {
                 let Some((pos, rot)) = self.tending.settled else {
                     return;
                 };
+                if self.tending.lean
+                    && self.world.props.is_empty()
+                    && let Some(spot) = spot
+                {
+                    let (at, radius) = self.lean_prop(spot);
+                    let _ = self.world.apply(&Command::Prop { at, radius });
+                }
                 let (wood, shape, (radius, length), damp) = if action == Action::AddLog {
                     (
                         self.tending.wood,
@@ -751,7 +955,7 @@ impl App {
                     (
                         kindling_wood(self.tending.wood),
                         Shape::Quarter,
-                        (0.03, 0.3),
+                        self.tending.kindling_dims(),
                         false,
                     )
                 };
@@ -767,13 +971,17 @@ impl App {
             }
             Action::Tinder => {
                 let Some(at) = spot else { return };
+                let scale = self.tending.tinder_scale();
                 let _ = self.apply(&Command::AddTinder {
                     kind: self.tending.tinder,
-                    pos: at + Vec3::Y * self.tending.tinder.size() * 0.35,
+                    pos: at + Vec3::Y * self.tending.tinder.size() * scale * 0.35,
+                    scale,
                 });
             }
             Action::Match => {
                 let Some(at) = spot else { return };
+                // Lighting it is what lets it burn.
+                let _ = self.world.apply(&Command::Pause { on: false });
                 let _ = self.apply(&Command::Light {
                     at: at + Vec3::Y * 0.01,
                 });
@@ -793,6 +1001,44 @@ impl App {
                     salt: self.tending.salt,
                     at,
                 });
+                // A glittering pinch falls in, and colored sparks burst where it lands.
+                let (hue, _) = salt_color(self.tending.salt);
+                let temp = 4000.0 + hue * 1000.0;
+                let mut sparks = Vec::new();
+                let mut rng = pyrenity_sim::rng::Rng::new((self.time * 1000.0) as u64);
+                for k in 0..40 {
+                    let from = at + Vec3::new(rng.range(-0.01, 0.01), 0.28, rng.range(-0.01, 0.01));
+                    sparks.push(crate::render::Spark {
+                        pos: [
+                            from.x,
+                            from.y - k as f32 * 0.004,
+                            from.z,
+                            0.6 + 0.3 * rng.range(0.0, 1.0),
+                        ],
+                        vel: [
+                            rng.range(-0.03, 0.03),
+                            -0.45 - rng.range(0.0, 0.2),
+                            rng.range(-0.03, 0.03),
+                            temp,
+                        ],
+                    });
+                }
+                for _ in 0..70 {
+                    let d = Vec3::new(
+                        rng.range(-1.0, 1.0),
+                        rng.range(0.6, 1.6),
+                        rng.range(-1.0, 1.0),
+                    )
+                    .normalize();
+                    let v = d * rng.range(0.4, 1.4);
+                    sparks.push(crate::render::Spark {
+                        pos: [at.x, at.y + 0.03, at.z, rng.range(0.8, 2.0)],
+                        vel: [v.x, v.y, v.z, temp],
+                    });
+                }
+                self.renderer.spawn_sparks(&sparks);
+                // Look in, for a moment.
+                self.watch = Some((at, 6.0));
             }
             Action::Marshmallow => {
                 let Some(at) = spot else { return };
@@ -808,14 +1054,19 @@ impl App {
                     at: s.center() + Vec3::Y * 0.02,
                     rot: Quat::from_rotation_y(self.tending.yaw.unwrap_or(0.0)),
                 });
-                // Close in to watch it go.
-                self.follow = self.world.sheets.last().map(|s| s.id);
+                // Close in to watch it go, from wherever the view was.
                 self.end_action();
+                self.rig = None;
+                self.follow = self.world.sheets.last().map(|s| s.id);
                 return;
             }
         }
-        if action.repeats() {
+        // While building, laying things goes on: another ghost is ready at once.
+        let lays = matches!(action, Action::AddLog | Action::Kindling | Action::Tinder);
+        if action.repeats() || (self.tending.building && lays) {
             self.tending.stale = true;
+            self.tending.settled = None;
+            self.tending.shown = None;
             if action.picks_log() && action != Action::Roll {
                 self.tending.target = None;
             }

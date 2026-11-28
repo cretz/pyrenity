@@ -96,18 +96,29 @@ fn splat_emitters(@builtin(global_invocation_id) id: vec3<u32>) {
 // Whether a world point is solid (outside the firebox, or the lintel).
 fn solid(p: vec3<f32>) -> bool {
     // Outdoors: only the ground.
-    if fp.dims.w == 1u {
+    if fp.dims.w == 1u || fp.dims.w == 2u {
         return p.y < 0.0;
     }
-    if p.y < 0.0 || p.z < -DEPTH {
+    // The castle's great firebox, or the cozy one.
+    var depth = DEPTH;
+    var back = BACK_HALF_W;
+    var front = FRONT_HALF_W;
+    var opening = OPENING_H;
+    if fp.dims.w == 3u {
+        depth = 0.6;
+        back = 0.48;
+        front = 0.58;
+        opening = 1.0;
+    }
+    if p.y < 0.0 || p.z < -depth {
         return true;
     }
-    let t = clamp((p.z + DEPTH) / DEPTH, 0.0, 1.0);
-    let hw = mix(BACK_HALF_W, FRONT_HALF_W, t);
+    let t = clamp((p.z + depth) / depth, 0.0, 1.0);
+    let hw = mix(back, front, t);
     if abs(p.x) > hw {
         return true;
     }
-    if p.y > OPENING_H && p.z > -0.08 {
+    if p.y > opening && p.z > -0.08 {
         return true;
     }
     return false;

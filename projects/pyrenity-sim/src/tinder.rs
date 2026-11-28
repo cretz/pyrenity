@@ -116,13 +116,21 @@ pub struct Tinder {
     pub flame: f32,
     /// Charring, 0 to 1 (how much has burned).
     pub burnt: f32,
+    /// How big, 1 the usual size for its kind.
+    pub scale: f32,
 }
 
 const HEAT: f32 = 16.0e6;
 
 impl Tinder {
     pub fn new(id: u32, kind: TinderKind, pos: Vec3, seed: u32) -> Tinder {
-        let f = kind.fuel();
+        Tinder::sized(id, kind, pos, seed, 1.0)
+    }
+
+    /// Tinder `scale` times the usual size (more of it burns, longer and bigger).
+    pub fn sized(id: u32, kind: TinderKind, pos: Vec3, seed: u32, scale: f32) -> Tinder {
+        let scale = scale.clamp(0.4, 3.0);
+        let f = kind.fuel() * scale * scale;
         Tinder {
             id,
             kind,
@@ -133,7 +141,13 @@ impl Tinder {
             fuel0: f,
             flame: 0.0,
             burnt: 0.0,
+            scale,
         }
+    }
+
+    /// Rough size, meters.
+    pub fn size(&self) -> f32 {
+        self.kind.size() * self.scale
     }
 
     /// Heat output right now, watts.
@@ -158,7 +172,7 @@ impl Tinder {
         let o2 = air.o2_at(self.pos + Vec3::Y * 0.02);
         let piloted = pilots
             .iter()
-            .any(|p| (p.at - self.pos).length() < p.radius + self.kind.size() * 0.6);
+            .any(|p| (p.at - self.pos).length() < p.radius + self.size() * 0.6);
         if self.flame <= 0.0 && (piloted || t_air > self.kind.light_at()) && o2 > 0.15 {
             self.flame = 0.15;
             events.push(Event::Catch { at: self.pos });

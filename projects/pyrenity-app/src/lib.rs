@@ -3,6 +3,7 @@
 
 pub mod audio;
 pub mod camera;
+pub mod castle;
 pub mod gpu;
 pub mod menus;
 pub mod meshgen;
@@ -54,7 +55,7 @@ impl Default for Tune {
             bloom: 1.0,
             rise: 1.0,
             fade: 1.0,
-            style: 1,
+            style: 2,
         }
     }
 }
@@ -111,11 +112,23 @@ pub struct App {
     pub rig: Option<camera::Rig>,
     /// A photo or note being watched up close, by sheet id.
     pub follow: Option<u32>,
+    /// A spot being watched for a moment (salt landing), and seconds left.
+    pub watch: Option<(Vec3, f32)>,
     /// A press on the scene (not the interface) underway.
     press: Option<Press>,
     /// Heavy work waiting for the sound to fade out first: commands, then seconds to let
     /// the flames catch up, and how long it has waited.
     heavy: Option<(Vec<Command>, f32, f32)>,
+    /// Building: the fire there was before (Cancel brings it back), and how much undo
+    /// history there was when the build began (undo stops there).
+    build_from: Option<World>,
+    build_undo: usize,
+    /// The lighting step: the fire as built, to go back to.
+    light_from: Option<World>,
+    /// Where the waves are at the beach, 0 to 1, from the sound.
+    wave: f32,
+    /// Flames closer to the eye than this are faded (to watch paper burn through them).
+    flame_near: f32,
     /// A soft lamp-like fill, 0 to 1: up while building or when the fire is low, so the
     /// room never goes fully dark.
     fill: f32,
@@ -166,9 +179,15 @@ impl App {
             props: meshgen::Mesh::default(),
             rig: None,
             follow: None,
+            watch: None,
             press: None,
             heavy: None,
             fill: 0.0,
+            flame_near: 0.22,
+            wave: 0.0,
+            build_from: None,
+            build_undo: 0,
+            light_from: None,
             camera_goal: Camera::rug(aspect),
             camera: Camera::rug(aspect),
             time: 0.0,
@@ -207,8 +226,17 @@ impl App {
         Ok(())
     }
 
-    /// Puts everything back as it was just before the last change.
+    /// Puts everything back as it was just before the last change. While building, never
+    /// back past the start of the build.
     pub fn undo(&mut self) -> bool {
+        if self.tending.lighting {
+            self.menus.message = Some(("Go back to building to change things.".into(), 3.0));
+            return true;
+        }
+        if self.tending.building && self.undo.len() <= self.build_undo {
+            self.menus.message = Some(("That's where this build began.".into(), 3.0));
+            return true;
+        }
         match self.undo.pop() {
             Some(w) => {
                 self.world = w;
@@ -256,7 +284,8 @@ impl App {
 
     /// Adds a picture of your own, ready to toss in. Returns its id.
     pub fn add_photo(&mut self, w: u32, h: u32, rgba: Vec<u8>) -> u32 {
-        self.paper.add_picture(paper::Picture { w, h, rgba })
+        self.paper
+            .add_picture(paper::polaroid(paper::Picture { w, h, rgba }))
     }
 
     /// Starts laying a photo on the fire: its ghost shows lying on top, to drag into place.
@@ -360,7 +389,15 @@ impl App {
         self.props.verts.clear();
         self.props.indices.clear();
         for t in &self.world.tinder {
-            meshgen::tinder(&mut self.props, t.kind, t.pos, t.rot, t.burnt, t.seed);
+            meshgen::tinder(
+                &mut self.props,
+                t.kind,
+                t.pos,
+                t.rot,
+                t.burnt,
+                t.seed,
+                t.scale,
+            );
         }
     }
 
@@ -369,6 +406,23 @@ impl App {
     fn update_camera_goal(&mut self) {
         if self.camera_hold {
             return;
+        }
+        if let Some((at, left)) = &mut self.watch {
+            *left -= self.last_dt;
+            let at = *at;
+            if *left <= 0.0 {
+                self.watch = None;
+                self.rig = None;
+            } else if self.follow.is_none() {
+                self.rig.get_or_insert(camera::Rig {
+                    target: at + Vec3::Y * 0.12,
+                    yaw: 0.15,
+                    pitch: 0.35,
+                    dist: 0.8,
+                    fov_y: 40f32.to_radians(),
+                    site: self.world.site,
+                });
+            }
         }
         if let Some(id) = self.follow {
             match self.world.sheets.iter().find(|s| s.id == id) {
@@ -391,6 +445,12 @@ impl App {
                 }
             }
         }
+        // Watching paper up close: see it through the flames in front.
+        let near = match (self.follow, self.rig) {
+            (Some(_), Some(r)) => r.dist * 0.8,
+            _ => 0.22,
+        };
+        self.flame_near += (near - self.flame_near) * 0.1;
         self.camera_goal = match self.rig {
             Some(r) => r.camera(),
             None if self.tending.action.is_some() || self.tending.building => self.tend_camera(),
@@ -398,8 +458,83 @@ impl App {
         };
     }
 
+    /// Starts building a fire from nothing. The fire there now is kept, to come back to
+    /// if the build is cancelled. Nothing burns while building.
+    pub fn start_build(&mut self) {
+        self.renderer.snap_exposure();
+        self.end_action();
+        self.build_from = Some(self.world.clone());
+        let _ = self.apply(&Command::Clear);
+        let _ = self.world.apply(&Command::Pause { on: true });
+        self.build_undo = self.undo.len();
+        self.reset_view();
+        self.tending.building = true;
+        self.tending.lighting = false;
+        self.light_from = None;
+        self.menus.panel = menus::Panel::None;
+    }
+
+    /// Gives up on the build: the fire from before comes back, as it was.
+    pub fn cancel_build(&mut self) {
+        self.renderer.snap_exposure();
+        self.end_action();
+        if let Some(w) = self.build_from.take() {
+            self.world = w;
+            self.undo.truncate(self.build_undo.saturating_sub(1));
+        }
+        let _ = self.world.apply(&Command::Pause { on: false });
+        self.tending.building = false;
+        self.tending.lighting = false;
+        self.light_from = None;
+        self.refresh();
+    }
+
+    /// From building to lighting: what was built is kept to go back to.
+    pub fn start_lighting(&mut self) {
+        self.end_action();
+        self.light_from = Some(self.world.clone());
+        self.tending.lighting = true;
+    }
+
+    /// Back from lighting to building: flames out, everything as it was left.
+    pub fn back_to_build(&mut self) {
+        self.renderer.snap_exposure();
+        self.end_action();
+        if let Some(w) = self.light_from.take() {
+            self.world = w;
+        }
+        let _ = self.world.apply(&Command::Pause { on: true });
+        self.tending.lighting = false;
+        self.refresh();
+    }
+
+    /// Lights every bit of tinder (or the middle, if there is none).
+    pub fn light_all(&mut self) {
+        let _ = self.world.apply(&Command::Pause { on: false });
+        let mut spots: Vec<Vec3> = self.world.tinder.iter().map(|t| t.pos).collect();
+        if spots.is_empty() {
+            let c = self.world.site.center();
+            spots.push(Vec3::new(c.x, self.world.site.bed_y() + 0.03, c.z + 0.06));
+        }
+        for at in spots {
+            let _ = self.apply(&Command::Light { at });
+        }
+    }
+
+    /// The build is finished: on with the fire.
+    pub fn finish_build(&mut self) {
+        self.renderer.snap_exposure();
+        self.end_action();
+        let _ = self.world.apply(&Command::Pause { on: false });
+        self.tending.building = false;
+        self.tending.lighting = false;
+        self.build_from = None;
+        self.light_from = None;
+    }
+
     /// Back to the usual view.
     pub fn reset_view(&mut self) {
+        self.renderer.snap_exposure();
         self.rig = None;
         self.follow = None;
     }
@@ -450,13 +585,18 @@ impl App {
         if self.tending.action.is_some() {
             self.tending.dragging = true;
             self.aim(p, false);
-        } else {
+        } else if press.travel > self.ui.px(28.0) {
+            // Only a clear, deliberate drag moves the view.
             self.steer().orbit(d.x, d.y);
         }
     }
 
     pub fn pointer_down(&mut self, x: f32, y: f32) {
         let p = glam::Vec2::new(x, y);
+        // The very bottom edge is where phones swipe between apps: ignore it.
+        if y > self.renderer.size().1 as f32 - self.ui.px(14.0) {
+            return;
+        }
         let on_ui = self.ui.over_at(p);
         self.ui.pointer_down(p);
         self.press = Some(Press {
@@ -517,12 +657,15 @@ impl App {
             &self.sheet_verts,
             &self.ghosts,
             self.ghost_mesh.as_ref(),
+            self.ghost_sheet().is_some(),
             &self.props,
             self.camera,
             self.time,
             self.last_dt,
             self.exposure,
             self.fill,
+            self.flame_near,
+            self.wave,
         );
         let mut enc = self.renderer.encode(target, &f);
         self.renderer.draw_ui(&mut enc, target, &mut self.ui);
@@ -539,12 +682,15 @@ impl App {
             &self.sheet_verts,
             &self.ghosts,
             self.ghost_mesh.as_ref(),
+            self.ghost_sheet().is_some(),
             &self.props,
             self.camera,
             self.time,
             self.last_dt,
             self.exposure,
             self.fill,
+            self.flame_near,
+            self.wave,
         );
         self.renderer.capture_with(&f, Some(&mut self.ui))
     }
@@ -558,12 +704,15 @@ impl App {
             &self.sheet_verts,
             &self.ghosts,
             self.ghost_mesh.as_ref(),
+            self.ghost_sheet().is_some(),
             &self.props,
             self.camera,
             self.time,
             self.last_dt,
             self.exposure,
             self.fill,
+            self.flame_near,
+            self.wave,
         );
         self.renderer.warm_fire(&f, secs);
     }
@@ -589,6 +738,8 @@ impl App {
             .min(1.0);
         if let Ok(mut s) = self.synth.lock() {
             s.set_fire(self.view.fire_power(), hiss, sharp);
+            s.waves = self.world.site == pyrenity_sim::site::Site::Beach;
+            self.wave = s.wave_phase();
             s.hear(events, sharp);
         }
     }
@@ -638,12 +789,15 @@ fn frame_input<'a>(
     sheets: &'a [SheetVertex],
     ghosts: &'a [render::LogInstance],
     ghost_mesh: Option<&'a meshgen::Mesh>,
+    ghost_sheet: bool,
     props: &'a meshgen::Mesh,
     camera: Camera,
     time: f32,
     dt: f32,
     exposure: f32,
     fill: f32,
+    flame_near: f32,
+    wave: f32,
 ) -> FrameInput<'a> {
     let power = view.fire_power();
     FrameInput {
@@ -656,8 +810,12 @@ fn frame_input<'a>(
         }),
         ambient: (match world.site {
             pyrenity_sim::site::Site::Hearth => Vec3::new(0.010, 0.011, 0.016),
+            // A big dim hall, a little candlelight.
+            pyrenity_sim::site::Site::Castle => Vec3::new(0.014, 0.012, 0.011),
             // Moonlight.
-            pyrenity_sim::site::Site::Campfire => Vec3::new(0.012, 0.017, 0.032),
+            pyrenity_sim::site::Site::Campfire | pyrenity_sim::site::Site::Beach => {
+                Vec3::new(0.012, 0.017, 0.032)
+            }
         } + Vec3::new(0.42, 0.33, 0.24) * fill)
             * tune.ambient,
         bounce: 0.14 * power * tune.bounce,
@@ -666,17 +824,22 @@ fn frame_input<'a>(
         rise: tune.rise,
         fade: tune.fade,
         style: tune.style,
+        flame_near,
+        wave,
         fire_power: power,
         logs: &view.instances,
         sheets,
         ghosts,
         ghost_mesh,
+        ghost_sheet,
         props: Some(props),
         tool: world.tool,
         marshmallow: world
             .marshmallow
             .map(|m| (m.at, m.toast, m.burning, m.turn)),
         emitters: &view.emitters,
+        tongues: &view.tongues,
+        occluders: &view.occluders,
         draft: world.air.draft,
         blow: world.air.blow,
         exposure,

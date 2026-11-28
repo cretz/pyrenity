@@ -68,6 +68,12 @@ impl Action {
     }
 }
 
+/// Slow to start and slow to stop, with no jolt at either end.
+fn smoother(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * x * (x * (x * 6.0 - 15.0) + 10.0)
+}
+
 fn ease(x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
     x * x * (3.0 - 2.0 * x)
@@ -177,15 +183,14 @@ impl World {
                     to,
                     remove,
                 } => {
-                    let lift = from.0.y.max(to.0.y) + 0.16;
-                    let keys = [
-                        (0.0, from.0),
-                        (0.25, Vec3::new(from.0.x, lift, from.0.z)),
-                        (0.75, Vec3::new(to.0.x, lift, to.0.z)),
-                        (1.0, to.0 + Vec3::Y * if remove { 0.0 } else { 0.01 }),
-                    ];
-                    let p = along(&keys, s);
-                    let q = from.1.slerp(to.1, ease((s - 0.15) / 0.7));
+                    // One smooth arc: up and over, slowing gently to set it down.
+                    let end = to.0 + Vec3::Y * if remove { 0.0 } else { 0.006 };
+                    let k = smoother(s);
+                    let span = (Vec3::new(to.0.x - from.0.x, 0.0, to.0.z - from.0.z)).length();
+                    let lift = 0.06 + 0.12 * span.min(1.0);
+                    let p = from.0.lerp(end, k)
+                        + Vec3::Y * lift * (std::f32::consts::PI * s.clamp(0.0, 1.0)).sin();
+                    let q = from.1.slerp(to.1, smoother((s - 0.1) / 0.75));
                     if let Some(log) = self.logs.iter_mut().find(|l| l.id == id) {
                         log.held = s < 1.0;
                         log.pos = p;

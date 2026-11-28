@@ -79,6 +79,9 @@ impl Quality {
 /// The flame grid's box in the world.
 pub const FIRE_MIN: Vec3 = Vec3::new(-0.52, 0.0, -0.47);
 pub const FIRE_MAX: Vec3 = Vec3::new(0.52, 1.02, 0.04);
+/// The flame grid's box in the castle's great fireplace.
+pub const CASTLE_FIRE_MIN: Vec3 = Vec3::new(-0.6, 0.0, -0.62);
+pub const CASTLE_FIRE_MAX: Vec3 = Vec3::new(0.6, 1.15, 0.04);
 /// The flame grid's box outdoors: the ring of stones, and taller.
 pub const CAMP_FIRE_MIN: Vec3 = Vec3::new(-0.56, 0.0, -0.76);
 pub const CAMP_FIRE_MAX: Vec3 = Vec3::new(0.56, 1.2, 0.33);
@@ -94,8 +97,10 @@ struct Globals {
     light_col: [[f32; 4]; 4],
     ambient: [f32; 4],
     misc: [f32; 4],
-    /// x: where the fire is (0 fireplace, 1 campfire).
+    /// x: where the fire is (0 fireplace, 1 campfire), y: how many occluders.
     site: [f32; 4],
+    /// Logs that cast shadows from the firelight: pairs of (end a, radius), (end b, 0).
+    occluders: [[f32; 4]; 32],
 }
 
 /// A light from the fire.
@@ -187,6 +192,8 @@ pub struct FrameInput<'a> {
     pub ghosts: &'a [LogInstance],
     /// See-through previews of other things being placed.
     pub ghost_mesh: Option<&'a meshgen::Mesh>,
+    /// The last sheet in `sheets` is a ghost (a photo or note being placed).
+    pub ghost_sheet: bool,
     /// Small things in the fire drawn as they are each frame (tinder).
     pub props: Option<&'a meshgen::Mesh>,
     /// The poker, if out: tip and direction back along the handle.
@@ -194,6 +201,10 @@ pub struct FrameInput<'a> {
     /// A marshmallow on a stick: where, toast, burning, turn.
     pub marshmallow: Option<(Vec3, f32, f32, f32)>,
     pub emitters: &'a [Emitter],
+    /// Clumps of flame, drawn as tongues in the real style.
+    pub tongues: &'a [Emitter],
+    /// Logs as capsules (end, end, radius), for the shadows they cast.
+    pub occluders: &'a [(Vec3, Vec3, f32)],
     pub draft: f32,
     pub blow: Option<(Vec3, Vec3, f32)>,
     pub exposure: f32,
@@ -204,6 +215,10 @@ pub struct FrameInput<'a> {
     pub fade: f32,
     /// Flame look: 0 soft, 1 lively.
     pub style: u32,
+    /// Flames nearer the eye than this fade away (more while watching something close).
+    pub flame_near: f32,
+    /// Where the waves are at the beach, 0 to 1.
+    pub wave: f32,
 }
 
 struct Target {
@@ -251,6 +266,10 @@ struct Fire {
     comp_pipe: wgpu::RenderPipeline,
     /// Fire steps not yet run, seconds.
     pending: f32,
+    /// Real flames: tongues of flame drawn up from clumps of burning spots.
+    tongue_pipe: wgpu::RenderPipeline,
+    tongue_group: wgpu::BindGroup,
+    tongue_buf: wgpu::Buffer,
 }
 
 struct Sparks {
@@ -282,6 +301,8 @@ struct Post {
 }
 
 pub struct Renderer {
+    /// Frames left of the eye adjusting quickly.
+    adapt_snap: u32,
     /// Where the fire is: which scene is drawn, and the flame grid's box.
     pub site: pyrenity_sim::site::Site,
     fire_min: Vec3,
@@ -308,6 +329,7 @@ pub struct Renderer {
     ghost_pipe: wgpu::RenderPipeline,
     ghost_inst: wgpu::Buffer,
     ghost_mesh_pipe: wgpu::RenderPipeline,
+    ghost_sheet_pipe: wgpu::RenderPipeline,
     ghost_mesh_vb: wgpu::Buffer,
     ghost_mesh_ib: wgpu::Buffer,
     ghost_mesh_count: u32,
@@ -674,6 +696,36 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        // A photo or note about to be laid on: the paper shader, see-through.
+        let ghost_sheet_pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ghost sheet"),
+            layout: Some(&sheet_pl),
+            vertex: wgpu::VertexState {
+                module: &sheet_mod,
+                entry_point: Some("vs_main"),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<SheetVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4],
+                })],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &sheet_mod,
+                entry_point: Some("fs_ghost"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(depth_state(false)),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         let sheet_vb = gpu::buffer(
             d,
             "sheet vb",
@@ -799,6 +851,7 @@ impl Renderer {
         let ui = UiPass::new(d, format, &sampler);
 
         let mut r = Renderer {
+            adapt_snap: 0,
             site: pyrenity_sim::site::Site::Hearth,
             fire_min: FIRE_MIN,
             fire_max: FIRE_MAX,
@@ -823,6 +876,7 @@ impl Renderer {
             ghost_pipe,
             ghost_inst,
             ghost_mesh_pipe,
+            ghost_sheet_pipe,
             ghost_mesh_vb,
             ghost_mesh_ib,
             ghost_mesh_count: 0,
@@ -886,7 +940,10 @@ impl Renderer {
         self.site = site;
         let (lo, hi) = match site {
             pyrenity_sim::site::Site::Hearth => (FIRE_MIN, FIRE_MAX),
-            pyrenity_sim::site::Site::Campfire => (CAMP_FIRE_MIN, CAMP_FIRE_MAX),
+            pyrenity_sim::site::Site::Castle => (CASTLE_FIRE_MIN, CASTLE_FIRE_MAX),
+            pyrenity_sim::site::Site::Campfire | pyrenity_sim::site::Site::Beach => {
+                (CAMP_FIRE_MIN, CAMP_FIRE_MAX)
+            }
         };
         self.fire_min = lo;
         self.fire_max = hi;
@@ -1164,7 +1221,20 @@ impl Renderer {
                 self.quality.tier as f32,
                 self.frame as f32,
             ],
-            site: [self.site.index() as f32, 0.0, 0.0, 0.0],
+            site: [
+                self.site.index() as f32,
+                f.occluders.len().min(16) as f32 * (self.quality.tier > 0) as u32 as f32,
+                f.wave,
+                0.0,
+            ],
+            occluders: {
+                let mut o = [[0.0f32; 4]; 32];
+                for (k, (a, b, r)) in f.occluders.iter().take(16).enumerate() {
+                    o[k * 2] = [a.x, a.y, a.z, *r];
+                    o[k * 2 + 1] = [b.x, b.y, b.z, 0.0];
+                }
+                o
+            },
         };
         self.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
@@ -1240,6 +1310,11 @@ impl Renderer {
         let steps = (self.fire.pending / fire_dt) as u32;
         self.fire.pending -= steps as f32 * fire_dt;
         let emitters = &f.emitters[..f.emitters.len().min(self.fire.emit_cap as usize)];
+        if f.style == 2 && !f.tongues.is_empty() {
+            let t = &f.tongues[..f.tongues.len().min(512)];
+            self.queue
+                .write_buffer(&self.fire.tongue_buf, 0, bytemuck::cast_slice(t));
+        }
         if !emitters.is_empty() {
             self.queue
                 .write_buffer(&self.fire.emitters, 0, bytemuck::cast_slice(emitters));
@@ -1362,6 +1437,7 @@ impl Renderer {
             }
             let per = (SHEET_X * SHEET_Y) as usize;
             let n_sheets = (f.sheets.len() / per).min(PICTURE_LAYERS as usize);
+            let n_sheets = n_sheets - (f.ghost_sheet && n_sheets > 0) as usize;
             if n_sheets > 0 {
                 rp.set_pipeline(&self.sheet_pipe);
                 rp.set_bind_group(1, &self.sheet_group, &[]);
@@ -1376,7 +1452,12 @@ impl Renderer {
 
         // Flames, marched at reduced size.
         let draw = DrawParams {
-            box_min: [self.fire_min.x, self.fire_min.y, self.fire_min.z, 0.0],
+            box_min: [
+                self.fire_min.x,
+                self.fire_min.y,
+                self.fire_min.z,
+                f.flame_near,
+            ],
             box_max: [
                 self.fire_max.x,
                 self.fire_max.y,
@@ -1384,8 +1465,8 @@ impl Renderer {
                 self.quality.fire_steps as f32,
             ],
             misc: [
-                f.flame,
-                1.0 + f.style as f32,
+                f.flame * if f.style == 2 { 0.55 } else { 1.0 },
+                1.0 + f.style.min(1) as f32,
                 (self.frame % 64) as f32,
                 self.quality.fire_scale,
             ],
@@ -1467,6 +1548,25 @@ impl Renderer {
                 rp.set_index_buffer(self.log_ib.slice(..), wgpu::IndexFormat::Uint32);
                 rp.draw_indexed(0..self.log_count, 0, 0..ghosts.len() as u32);
             }
+            let tongues = f.tongues.len().min(512) as u32;
+            if f.style == 2 && tongues > 0 {
+                rp.set_pipeline(&self.fire.tongue_pipe);
+                rp.set_bind_group(0, &self.globals_group, &[]);
+                rp.set_bind_group(1, &self.fire.tongue_group, &[]);
+                // Two tongues from each clump.
+                rp.draw(0..6, 0..tongues * 2);
+            }
+            let per = (SHEET_X * SHEET_Y) as usize;
+            let n_all = (f.sheets.len() / per).min(PICTURE_LAYERS as usize);
+            if f.ghost_sheet && n_all > 0 {
+                rp.set_pipeline(&self.ghost_sheet_pipe);
+                rp.set_bind_group(0, &self.globals_group, &[]);
+                rp.set_bind_group(1, &self.sheet_group, &[]);
+                rp.set_vertex_buffer(0, self.sheet_vb.slice(..));
+                rp.set_index_buffer(self.sheet_ib.slice(..), wgpu::IndexFormat::Uint32);
+                let count = (SHEET_X - 1) * (SHEET_Y - 1) * 6;
+                rp.draw_indexed(0..count, ((n_all - 1) * per) as i32, 0..1);
+            }
             if self.ghost_mesh_count > 0 {
                 rp.set_pipeline(&self.ghost_mesh_pipe);
                 rp.set_bind_group(0, &self.globals_group, &[]);
@@ -1490,8 +1590,15 @@ impl Renderer {
             f.bloom,
             f.time,
             self.frame,
+            if self.adapt_snap > 0 { 0.3 } else { 0.04 },
         );
+        self.adapt_snap = self.adapt_snap.saturating_sub(1);
         enc
+    }
+
+    /// The eye adjusts quickly for a moment (after a big change in what is seen).
+    pub fn snap_exposure(&mut self) {
+        self.adapt_snap = 24;
     }
 
     /// Draws a frame into a new picture and reads it back as RGBA bytes.
@@ -1882,7 +1989,70 @@ impl Fire {
             multiview_mask: None,
             cache: None,
         });
+        // Real flames: cards drawn from the emitters, added on.
+        let tongue_layout = gpu::layout(
+            d,
+            "tongues",
+            &[(0, wgpu::ShaderStages::VERTEX, gpu::storage_entry(true))],
+        );
+        let tongue_mod = gpu::shader(
+            d,
+            "tongues",
+            &with_common(include_str!("shaders/tongues.wgsl")),
+        );
+        let tongue_pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("tongues"),
+            bind_group_layouts: &[Some(globals_layout), Some(&tongue_layout)],
+            immediate_size: 0,
+        });
+        let tongue_pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("tongues"),
+            layout: Some(&tongue_pl),
+            vertex: wgpu::VertexState {
+                module: &tongue_mod,
+                entry_point: Some("vs_tongue"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &tongue_mod,
+                entry_point: Some("fs_tongue"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent::OVER,
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(depth_state(false)),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let tongue_buf = gpu::buffer(
+            d,
+            "tongues",
+            512 * size_of::<Emitter>() as u64,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        );
+        let tongue_group = gpu::bind(
+            d,
+            "tongues",
+            &tongue_layout,
+            &[tongue_buf.as_entire_binding()],
+        );
         Fire {
+            tongue_pipe,
+            tongue_group,
+            tongue_buf,
             dims,
             vel,
             sca,
@@ -2126,6 +2296,7 @@ impl Post {
         bloom: f32,
         time: f32,
         frame: u64,
+        adapt: f32,
     ) {
         let sampler = gpu::linear_sampler(d, false);
         let cur = self.cur.get();
@@ -2193,7 +2364,7 @@ impl Post {
         q.write_buffer(
             &self.adapt_params,
             0,
-            bytemuck::cast_slice(&[0.04f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            bytemuck::cast_slice(&[adapt, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
         );
         pass(
             enc,

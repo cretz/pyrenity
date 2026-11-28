@@ -35,12 +35,15 @@ impl Resonator {
     }
 }
 
-/// One crackle: a tight cluster of clicks, each a burst of noise ringing a resonance.
+/// One crackle: a sharp snap (or a few, irregular), each a burst of noise through a
+/// broad, quickly damped resonance. It may wait a moment before it sounds.
 struct Crackle {
     clicks: Vec<Click>,
     pan: f32,
     age: u32,
     life: u32,
+    /// Samples to wait before it starts.
+    delay: u32,
 }
 
 struct Click {
@@ -93,6 +96,33 @@ pub struct Synth {
     duck: f32,
     pub ducked: bool,
     pub on: bool,
+    /// The sea is near (at the beach): waves build, break and wash up the sand.
+    pub waves: bool,
+    pub waves_volume: f32,
+    /// Two waves in turn: (phase 0 to 1, seconds per wave, low-pass state).
+    surf: [(f32, f32, f32, f32); 2],
+    /// How present the sea is, eased in and out.
+    sea: f32,
+}
+
+/// One wave's sound at `phase` (0 to 1): how loud, and how bright (a low-pass amount).
+fn wave_shape(phase: f32) -> (f32, f32) {
+    if phase < 0.55 {
+        // Rolling in: a low rumble swelling.
+        let k = phase / 0.55;
+        (0.25 + 0.45 * k * k, 0.015 + 0.02 * k)
+    } else if phase < 0.62 {
+        // Breaking: a bright crash.
+        let k = (phase - 0.55) / 0.07;
+        (
+            0.7 + 0.5 * (k * std::f32::consts::PI).sin(),
+            0.035 + 0.25 * k,
+        )
+    } else {
+        // Washing up the sand and back: a hiss fading out.
+        let k = (phase - 0.62) / 0.38;
+        ((1.0 - k).powf(1.6) * 0.9 + 0.12, 0.28 * (1.0 - k) + 0.03)
+    }
 }
 
 impl Synth {
@@ -118,11 +148,15 @@ impl Synth {
             duck: 1.0,
             ducked: false,
             on: true,
+            waves: false,
+            waves_volume: 0.6,
+            surf: [(0.0, 8.5, 0.0, 0.0), (0.5, 10.5, 0.0, 0.0)],
+            sea: 0.0,
         }
     }
 
     pub fn mood(&self) -> Mood {
-        self.music.mood
+        self.music.mood()
     }
 
     pub fn set_mood(&mut self, mood: Mood) {
@@ -132,8 +166,7 @@ impl Synth {
     pub fn set_rate(&mut self, rate: f32) {
         if (rate - self.rate).abs() > 1.0 {
             let mut music = Music::new(rate);
-            music.mood = self.music.mood;
-            music.pace = self.music.pace;
+            music.keep_settings(&self.music);
             *self = Synth {
                 fx_volume: self.fx_volume,
                 music_volume: self.music_volume,
@@ -184,6 +217,7 @@ impl Synth {
                     pan: (x * 1.8).clamp(-0.8, 0.8),
                     age: 0,
                     life: ms(260.0),
+                    delay: 0,
                 });
                 return;
             }
@@ -200,45 +234,66 @@ impl Synth {
                     pan: (x * 1.8).clamp(-0.8, 0.8),
                     age: 0,
                     life: ms(460.0),
+                    delay: 0,
                 });
                 return;
             }
         };
-        // Loudness varies a lot from one to the next, mostly soft, now and then a loud one.
-        let loud = n.next().powf(2.2) * 0.9 + 0.1;
-        // A crackle is one sharp snap, sometimes split in two or three right on top of each
-        // other (spread out further, they sound like an echo).
-        let count = if big {
-            1 + (n.next() * (1.0 + size * 2.0)) as usize
-        } else {
-            1 + (n.next() < 0.3) as usize
-        };
-        let mut clicks = Vec::with_capacity(count);
-        let mut at = 0.0;
-        for k in 0..count {
-            let f = n.range(1400.0, 3600.0) * (1.0 + sharp * n.range(0.1, 0.8));
-            let thump = if big && k == 0 && n.next() < 0.5 {
+        // Loudness varies a lot from one to the next: mostly modest, now and then a
+        // loud one.
+        let loud = n.next().powf(1.6) * 0.85 + 0.15;
+        let mut clicks = Vec::with_capacity(4);
+        // The snap: a very short burst, broad and bright, gone in a few milliseconds.
+        let f = n.range(1800.0, 4200.0) * (1.0 + sharp * n.range(0.0, 0.5));
+        clicks.push(Click {
+            start: 0,
+            len: ms(n.range(0.12, 0.35)),
+            amp: loud * (0.6 + size) * if big { 1.2 } else { 0.7 },
+            res: Resonator::new(f, n.range(0.8, 1.4), rate),
+            thump: if big {
+                // A pop has a little body under the snap.
                 Some((
-                    Resonator::new(n.range(160.0, 420.0), 4.0, rate),
-                    size * n.range(0.3, 0.8),
+                    Resonator::new(n.range(110.0, 240.0), 2.2, rate),
+                    size * n.range(0.5, 1.0),
                 ))
             } else {
                 None
-            };
+            },
+        });
+        if big {
+            // Then a short hiss of sparks.
+            clicks.push(Click {
+                start: ms(n.range(0.5, 1.5)),
+                len: ms(n.range(10.0, 30.0)),
+                amp: loud * 0.12 * (0.5 + size),
+                res: Resonator::new(n.range(3000.0, 6000.0), 0.7, rate),
+                thump: None,
+            });
+        }
+        // Wood crackles in irregular little runs: a few more snaps, quickly and unevenly,
+        // each softer.
+        let mut at = 0.0;
+        let extra = if big {
+            (n.next() * 2.0) as usize
+        } else {
+            (n.next() < 0.35) as usize * (1 + (n.next() * 2.0) as usize)
+        };
+        for _ in 0..extra {
+            at += -n.next().max(0.02).ln() * 9.0;
             clicks.push(Click {
                 start: ms(at),
-                len: ms(n.range(0.2, 0.9) * (1.2 - sharp * 0.5)),
-                amp: loud * (0.25 + size) * if k == 0 { 1.0 } else { n.range(0.3, 0.7) },
-                res: Resonator::new(f, n.range(1.5, 4.0), rate),
-                thump,
+                len: ms(n.range(0.08, 0.25)),
+                amp: loud * n.range(0.15, 0.6),
+                res: Resonator::new(n.range(1500.0, 4500.0), n.range(0.8, 1.4), rate),
+                thump: None,
             });
-            at += n.range(0.6, 3.5);
         }
         self.crackles.push(Crackle {
             clicks,
             pan: (pan * 1.8 + n.bi() * 0.1).clamp(-0.85, 0.85),
             age: 0,
             life: ms(at + 60.0),
+            delay: 0,
         });
     }
 
@@ -256,6 +311,7 @@ impl Synth {
                             size: size.min(1.2),
                             sharp,
                         });
+                        self.spread_last();
                     }
                 }
                 Event::Tick { at, size } => {
@@ -266,6 +322,7 @@ impl Synth {
                             size,
                             sharp,
                         });
+                        self.spread_last();
                     }
                 }
                 Event::Fall { at, size } => self.play(Sound::Thud { x: at.x, size }),
@@ -279,9 +336,25 @@ impl Synth {
         }
     }
 
+    /// The sim hands over a tenth of a second of events at once: spread the newest sound
+    /// out over that time, so they don't all land together.
+    fn spread_last(&mut self) {
+        let span = (self.rate * 0.1) as u32;
+        let d = (self.noise.next() * span as f32) as u32;
+        if let Some(c) = self.crackles.last_mut() {
+            c.delay = d;
+        }
+    }
+
     /// Fades everything out before heavy work, or back in after.
     pub fn set_ducked(&mut self, ducked: bool) {
         self.ducked = ducked;
+    }
+
+    /// Where the nearer wave is, 0 to 1 (rolling in, breaking at about 0.55, washing up
+    /// and back), so the picture can match what is heard.
+    pub fn wave_phase(&self) -> f32 {
+        self.surf[0].0
     }
 
     /// Fully faded out, so heavy work can start.
@@ -346,6 +419,10 @@ impl Synth {
                 });
             }
             for c in &mut self.crackles {
+                if c.delay > 0 {
+                    c.delay -= 1;
+                    continue;
+                }
                 let mut s = 0.0;
                 for k in &mut c.clicks {
                     if c.age >= k.start && c.age < k.start + k.len * 6 {
@@ -356,12 +433,12 @@ impl Synth {
                         } else {
                             0.0
                         };
-                        s += k.res.tick(x) * 4.0;
+                        s += k.res.tick(x) * 2.2;
                         if let Some((thump, amp)) = &mut k.thump {
                             s += thump.tick(x * *amp) * 3.0;
                         }
                     } else if c.age >= k.start + k.len * 6 {
-                        s += k.res.tick(0.0) * 4.0;
+                        s += k.res.tick(0.0) * 2.2;
                     }
                 }
                 let pan = c.pan;
@@ -372,6 +449,26 @@ impl Synth {
             let fx = self.fx_volume;
             l *= fx;
             r *= fx;
+            // The sea, off to the back: waves building, breaking and washing up.
+            let goal = if self.waves { 1.0 } else { 0.0 };
+            self.sea += (goal - self.sea) * dt * 0.5;
+            if self.sea > 0.001 {
+                for (k, w) in self.surf.iter_mut().enumerate() {
+                    w.0 += dt / w.1;
+                    if w.0 >= 1.0 {
+                        w.0 -= 1.0;
+                        w.1 = 7.0 + 5.0 * self.noise.next();
+                    }
+                    let (amp, bright) = wave_shape(w.0);
+                    let x = self.noise.bi();
+                    w.2 += (x - w.2) * bright;
+                    w.3 += (w.2 - w.3) * bright;
+                    let s = (w.2 * 0.6 + w.3 * 0.9) * amp * 0.35 * self.sea * self.waves_volume;
+                    let pan = if k == 0 { -0.35 } else { 0.35 };
+                    l += s * (1.0 - pan);
+                    r += s * (1.0 + pan);
+                }
+            }
             let (ml, mr) = self.music.tick(dt);
             let mv = self.music_volume;
             l += ml * mv;

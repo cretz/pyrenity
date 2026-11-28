@@ -6,7 +6,7 @@ use glam::{Quat, Vec2, Vec3};
 
 use crate::air::Air;
 use crate::burn::Event;
-use crate::hearth::{AMBIENT_C, GRATE_Y};
+use crate::hearth::AMBIENT_C;
 use crate::log::Log;
 use crate::rng::{Rng, hash01};
 
@@ -49,13 +49,11 @@ pub struct Sheet {
     /// Size in meters (width, height).
     pub size: Vec2,
     pub pos: Vec<Vec3>,
-    prev: Vec<Vec3>,
-    /// Each point's last place outside all wood.
-    ok: Vec<Vec3>,
-    /// Share of the sheet resting on something, remembered a while.
-    resting: f32,
-    rest: f32,
-    rest_y: f32,
+    /// The card's middle and how it lies.
+    pub center: Vec3,
+    pub rot: Quat,
+    /// Falling speed, meters per second.
+    speed: f32,
     pub patches: Vec<Patch>,
     /// Per patch, a little randomness in how readily it catches, for a ragged front.
     grain: Vec<f32>,
@@ -92,12 +90,10 @@ impl Sheet {
             id,
             kind,
             size,
-            prev: pos.clone(),
-            ok: pos.clone(),
-            resting: 0.0,
             pos,
-            rest: size.x / (PX - 1) as f32,
-            rest_y: size.y / (PY - 1) as f32,
+            center,
+            rot,
+            speed: 0.0,
             patches: vec![
                 Patch {
                     t: AMBIENT_C,
@@ -153,16 +149,87 @@ impl Sheet {
         p.scorch = 1.0;
     }
 
-    /// Moves the sheet: gravity, its stiffness, hot air lifting burned bits, and resting on
-    /// logs and the grate. `dt` is real seconds.
-    // Index loops read clearest here: each point is looked up in several arrays.
-    #[allow(clippy::needless_range_loop)]
-    pub fn step_motion(&mut self, support: &Support, air: &Air, dt: f32) {
-        let g = Vec3::new(0.0, -9.8, 0.0);
-        // How burned each particle's area is: char shrinks and lifts.
+    /// Moves the sheet. Photo paper is stiff card: it does not drape or sag. It comes
+    /// down and rests flat on the high points of what is under it, tipped a little to lie
+    /// on them. Heat makes it buckle and blister in place, and where it chars it curls up
+    /// and away from the burning edge. `dt` is real seconds.
+    pub fn step_motion(&mut self, support: &Support, _air: &Air, dt: f32) {
+        // It stays in the fire.
+        let keep = self.center;
+        self.center = support
+            .site
+            .clamp_xz(keep, self.size.x.max(self.size.y) * 0.35);
+        self.center.y = keep.y;
+        // Where it would rest: a plane through the top of what is under its footprint.
+        let yaw = {
+            let a = self.rot * Vec3::X;
+            (-a.z).atan2(a.x)
+        };
+        let flat = Quat::from_rotation_y(yaw);
+        let (hx, hz) = (self.size.x * 0.5, self.size.y * 0.5);
+        let mut samples = Vec::with_capacity(25);
+        for j in 0..5 {
+            for i in 0..5 {
+                let u = (i as f32 / 4.0 - 0.5) * 2.0;
+                let v = (j as f32 / 4.0 - 0.5) * 2.0;
+                let w = self.center + flat * Vec3::new(u * hx, 0.0, v * hz);
+                let (h, _) = support.at(w.x, w.z);
+                samples.push((u * hx, v * hz, h));
+            }
+        }
+        // Least squares plane h = a + b x + c z in the sheet's own frame.
+        let n = samples.len() as f32;
+        let (mut sx, mut sz, mut sh, mut sxx, mut szz, mut sxh, mut szh) =
+            (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        for &(x, z, h) in &samples {
+            sx += x;
+            sz += z;
+            sh += h;
+            sxx += x * x;
+            szz += z * z;
+            sxh += x * h;
+            szh += z * h;
+        }
+        let mean_h = sh / n;
+        // The grid is symmetric, so the slopes come apart.
+        let slope_x = if sxx > 1e-6 {
+            (sxh - sx * mean_h) / sxx
+        } else {
+            0.0
+        };
+        let slope_z = if szz > 1e-6 {
+            (szh - sz * mean_h) / szz
+        } else {
+            0.0
+        };
+        // Not too steep: stiff paper on a pile lies across it, it does not slide down.
+        let most = 0.6f32;
+        let (slope_x, slope_z) = (slope_x.clamp(-most, most), slope_z.clamp(-most, most));
+        // Lift the plane until nothing under it pokes through: it rests on the high
+        // points.
+        let mut lift = f32::MIN;
+        for &(x, z, h) in &samples {
+            lift = lift.max(h - (mean_h + slope_x * x + slope_z * z));
+        }
+        let rest_y = mean_h + lift + 0.004;
+        let normal = flat * Vec3::new(-slope_x, 1.0, -slope_z).normalize();
+        let target_rot = Quat::from_rotation_arc(Vec3::Y, normal) * flat;
+        // Comes down quickly (it is light), then rests.
+        let fall = self.center.y - rest_y;
+        if fall > 0.0 {
+            self.speed = (self.speed + 4.0 * dt).min(1.2);
+            self.center.y = (self.center.y - self.speed * dt).max(rest_y);
+        } else {
+            self.speed = 0.0;
+            self.center.y += (rest_y - self.center.y) * (dt * 10.0).min(1.0);
+        }
+        let k = (dt * 6.0).min(1.0);
+        self.rot = self.rot.slerp(target_rot, k);
+
+        // The card, then how heat bends it.
+        let up = self.rot * Vec3::Y;
         let mut charred = vec![0.0f32; PX * PY];
         let mut heated = vec![0.0f32; PX * PY];
-        let mut alive = [false; PX * PY];
         for j in 0..PY {
             for i in 0..PX {
                 let bx = ((i as f32 / (PX - 1) as f32) * (BX - 1) as f32) as usize;
@@ -170,111 +237,37 @@ impl Sheet {
                 let p = &self.patches[by * BX + bx];
                 charred[j * PX + i] = p.char_;
                 heated[j * PX + i] = if p.burning > 0.0 { 0.0 } else { p.scorch };
-                alive[j * PX + i] = !p.gone;
             }
         }
-        // Once mostly resting on something, paper settles: light, held by the air and the
-        // rough wood, it drapes slowly instead of sliding off.
-        let settled = self.resting > 0.3;
-        let (keep, weight) = if settled { (0.6, 0.25) } else { (0.985, 1.0) };
-        for k in 0..PX * PY {
-            let p = self.pos[k];
-            let v = (p - self.prev[k]) * keep;
-            // Hot air under paper lifts it, burned paper most (it is light).
-            let lift =
-                ((air.temp_at(p) - 120.0) / 700.0).clamp(0.0, 1.0) * (1.0 + 2.8 * charred[k]);
-            // Heated paper buckles: some spots push up, bubbling and warping before it
-            // burns.
-            let buckle = (hash01(self.seed, k as u32 + 500) - 0.35) * heated[k] * 1.5;
-            let a = g * (1.0 - 0.5 * charred[k]) * weight + Vec3::Y * (lift + buckle) * weight;
-            self.prev[k] = p;
-            self.pos[k] = p + v + a * dt * dt;
-        }
-        let mut touching: Vec<Option<Vec3>> = vec![None; PX * PY];
-        let mut resting = 0usize;
-        let start = self.pos.clone();
-        // Stiffness: keep neighbors at their (shrinking as it chars) spacing.
-        for _ in 0..10 {
-            for j in 0..PY {
-                for i in 0..PX {
-                    let k = j * PX + i;
-                    for (di, dj, rest, stiff) in [
-                        (1usize, 0usize, self.rest, 1.0f32),
-                        (0, 1, self.rest_y, 1.0),
-                        (
-                            1,
-                            1,
-                            (self.rest * self.rest + self.rest_y * self.rest_y).sqrt(),
-                            0.6,
-                        ),
-                        (2, 0, self.rest * 2.0, 0.25),
-                        (0, 2, self.rest_y * 2.0, 0.25),
-                    ] {
-                        let (ni, nj) = (i + di, j + dj);
-                        if ni >= PX || nj >= PY {
-                            continue;
-                        }
-                        let n = nj * PX + ni;
-                        if !alive[k] || !alive[n] {
-                            continue;
-                        }
-                        let shrink = 1.0 - 0.18 * (charred[k] + charred[n]) * 0.5;
-                        let d = self.pos[n] - self.pos[k];
-                        let len = d.length().max(1e-6);
-                        let diff = (len - rest * shrink) / len * 0.5 * stiff;
-                        self.pos[k] += d * diff;
-                        self.pos[n] -= d * diff;
-                    }
-                    // Diagonal the other way, for shear.
-                    if i > 0 && j + 1 < PY {
-                        let n = (j + 1) * PX + i - 1;
-                        if alive[k] && alive[n] {
-                            let rest = (self.rest * self.rest + self.rest_y * self.rest_y).sqrt();
-                            let d = self.pos[n] - self.pos[k];
-                            let len = d.length().max(1e-6);
-                            let diff = (len - rest) / len * 0.3;
-                            self.pos[k] += d * diff;
-                            self.pos[n] -= d * diff;
-                        }
-                    }
+        let t = self.age;
+        for j in 0..PY {
+            for i in 0..PX {
+                let k = j * PX + i;
+                let u = i as f32 / (PX - 1) as f32 - 0.5;
+                let v = j as f32 / (PY - 1) as f32 - 0.5;
+                let local = Vec3::new(u * self.size.x, 0.0, v * self.size.y);
+                let mut p = self.center + self.rot * local;
+                // Heat buckles it: a slow, gentle warp, more where it is hotter.
+                let h = heated[k];
+                let warp = (u * 7.0 + hash01(self.seed, 3) * 6.0).sin()
+                    * (v * 5.0 + hash01(self.seed, 4) * 6.0).cos();
+                p += up * (h * h * 0.006 * warp + h * 0.002 * (t * 0.7 + u * 3.0).sin());
+                // Charred paper curls up and in, away from the flame, and lifts as it
+                // gets light.
+                let c = charred[k];
+                if c > 0.0 {
+                    let out = (self.rot * Vec3::new(u, 0.0, v)).normalize_or_zero();
+                    let edge = (u.abs().max(v.abs()) * 2.0).clamp(0.0, 1.0);
+                    let curl = c.powf(1.5);
+                    p += up * curl * (0.012 + 0.02 * edge);
+                    p -= out * curl * curl * 0.012 * edge;
                 }
-            }
-            for k in 0..PX * PY {
-                let (p, hit) = collide(self.pos[k], support);
+                // Never into what it lies on.
+                let (sh, _) = support.at(p.x, p.z);
+                p.y = p.y.max(sh + 0.002);
                 self.pos[k] = p;
-                if hit.is_some() {
-                    touching[k] = hit;
-                }
             }
         }
-        for k in 0..PX * PY {
-            // Where logs meet, pushing out of one can push into the other: a point that
-            // ended up inside wood goes back to where it was, so nothing passes through.
-            self.ok[k] = self.pos[k];
-            if touching[k].is_some() {
-                resting += 1;
-            }
-            // Paper sticks where it touches: rough char and bark hold it. What it moved
-            // along the surface this step is undone (friction), and it keeps no speed.
-            if let Some(n) = touching[k] {
-                let d = self.pos[k] - start[k];
-                let along = d - n * d.dot(n);
-                self.pos[k] -= along;
-                self.prev[k] = self.pos[k];
-            }
-            // Never faster than a gentle fall.
-            let v = self.pos[k] - self.prev[k];
-            let most = 1.6 * dt;
-            if v.length() > most {
-                self.prev[k] = self.pos[k] - v.normalize() * most;
-            }
-        }
-        let share = resting as f32 / (PX * PY) as f32;
-        self.resting = if share > self.resting {
-            share
-        } else {
-            self.resting * 0.98 + share * 0.02
-        };
     }
 
     /// Heats, scorches, burns and crumbles the paper by `dt` sim seconds.
@@ -387,34 +380,6 @@ impl Sheet {
     }
 }
 
-/// Keeps a point on or above the top of the fire bed (logs, grate, coals) and inside the
-/// firebox. Gives the normal of what it touched, if anything.
-fn collide(mut p: Vec3, support: &Support) -> (Vec3, Option<Vec3>) {
-    const PAD: f32 = 0.004;
-    let mut normal = None;
-    let (h, n) = support.at(p.x, p.z);
-    if p.y < h + PAD {
-        p.y = h + PAD;
-        normal = Some(n);
-    }
-    if support.site == crate::site::Site::Campfire {
-        // Inside the stones, and not off into the night sky.
-        let q = support.site.clamp_xz(p, PAD);
-        return (Vec3::new(q.x, p.y.min(1.2), q.z), normal);
-    }
-    if p.z < -crate::hearth::DEPTH + PAD {
-        p.z = -crate::hearth::DEPTH + PAD;
-    }
-    let hw = crate::hearth::half_width_at(p.z) - PAD;
-    p.x = p.x.clamp(-hw, hw);
-    p.y = p.y.min(crate::hearth::OPENING_H + 0.1);
-    // The front of the firebox: paper stays in the fire.
-    if p.y < crate::hearth::OPENING_H {
-        p.z = p.z.min(-0.01);
-    }
-    (p, normal)
-}
-
 /// The top surface of everything in the firebox, as heights on a grid: what paper (and
 /// things set down) rests on. No overhangs, so nothing slips under the logs.
 #[derive(Clone, Debug)]
@@ -445,21 +410,24 @@ impl Support {
             for i in 0..SX {
                 let x = S_MIN_X + i as f32 * S_CELL;
                 let z = S_MIN_Z + j as f32 * S_CELL;
-                let mut h = coal_top(x, z);
-                let hearth = self.site == crate::site::Site::Hearth;
-                let on_grate = hearth
-                    && x.abs() < crate::hearth::GRATE_HALF_W + 0.02
-                    && z < crate::hearth::GRATE_FRONT + 0.02
-                    && z > crate::hearth::GRATE_BACK;
-                if on_grate {
-                    h = h.max(GRATE_Y + 0.012);
+                let mut h = coal_top(x, z) + self.site.ground_y(x, z);
+                let fb = self.site.firebox();
+                let on_grate = fb.is_some_and(|f| {
+                    x.abs() < f.grate_half_w + 0.02 && z < f.grate_front + 0.02 && z > f.grate_back
+                });
+                if let Some(f) = fb
+                    && on_grate
+                {
+                    h = h.max(f.grate_y + 0.012);
                 }
                 // The grate's front rail: a lip that stops things sliding off the front.
-                let on_rail = hearth
-                    && x.abs() < crate::hearth::GRATE_HALF_W + 0.02
-                    && (z - crate::hearth::GRATE_FRONT).abs() < 0.016;
-                if on_rail {
-                    h = h.max(GRATE_Y + 0.03);
+                let on_rail = fb.is_some_and(|f| {
+                    x.abs() < f.grate_half_w + 0.02 && (z - f.grate_front).abs() < 0.016
+                });
+                if let Some(f) = fb
+                    && on_rail
+                {
+                    h = h.max(f.grate_y + 0.03);
                 }
                 for log in logs {
                     let top = log.pos.y + log.radius * 1.3;

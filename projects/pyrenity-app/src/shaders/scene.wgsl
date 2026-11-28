@@ -390,6 +390,99 @@ fn surface(m: u32, p: vec3<f32>, n: vec3<f32>, uv: vec2<f32>) -> Surface {
             s.bump = 0.006;
             s.spec = 0.02;
         }
+        // Beach sand: pale, rippled by the wind, darker and finer near the water.
+        case 20u: {
+            let ripple = sin(p.x * 22.0 + 3.0 * noise2(p.xz * 2.0)) * 0.5 + 0.5;
+            let grain = noise2(p.xz * 160.0);
+            let k = fbm2(p.xz * 1.5);
+            var c = vec3<f32>(0.52, 0.46, 0.36) * (0.85 + 0.25 * k) * (0.92 + 0.1 * grain);
+            let d = length(p.xz - vec2<f32>(0.0, -0.215));
+            let ash = 1.0 - smoothstep(0.35, 0.55, d + 0.05 * (k - 0.5));
+            c = mix(c, vec3<f32>(0.16, 0.15, 0.14) * (0.7 + 0.5 * grain), ash);
+            let wet = smoothstep(-3.5, -5.6, p.z);
+            c = mix(c, vec3<f32>(0.2, 0.19, 0.17), wet);
+            // The wash: after a wave breaks, a sheet of foamy water runs up the sand and
+            // slips back, leaving it shining.
+            let ph = g.site.z;
+            let wk = clamp((ph - 0.6) / 0.4, 0.0, 1.0);
+            let run = 0.9 * sin(3.14159 * min(wk * 1.4, 1.0)) * (0.85 + 0.15 * sin(p.x * 0.8 + g.eye.w * 0.3));
+            let edge = -5.6 + run;
+            let under = smoothstep(edge + 0.03, edge - 0.05, p.z) * step(-5.65, p.z);
+            let foam = (1.0 - smoothstep(0.0, 0.12, abs(p.z - edge))) * step(0.001, run);
+            c = mix(c, vec3<f32>(0.08, 0.09, 0.1), under * 0.6);
+            c += vec3<f32>(0.25, 0.26, 0.27) * foam * (0.5 + 0.5 * noise2(p.xz * 30.0 + vec2<f32>(g.eye.w)));
+            s.spec = 0.02 + 0.2 * wet + 0.5 * under;
+            s.albedo = c;
+            s.height = ripple * 0.6 + grain * 0.4;
+            s.bump = 0.0008;
+            s.shine = 40.0;
+            let near = 1.0 - smoothstep(0.1, 0.4, d);
+            s.emit = glow_color(380.0 + 300.0 * near * g.misc.y) * 0.05 * near;
+        }
+        // The sea at night: near black blue, gently moving, a path of moonlight on it and a
+        // pale line of surf at the shore.
+        case 21u: {
+            let t = g.eye.w;
+            let w1 = noise2(vec2<f32>(p.x * 0.6 + t * 0.05, p.z * 1.4 - t * 0.3));
+            let w2 = noise2(vec2<f32>(p.x * 2.3 - t * 0.1, p.z * 4.0 - t * 0.7));
+            let wave = w1 * 0.6 + w2 * 0.4;
+            var c = vec3<f32>(0.004, 0.008, 0.016) * (0.7 + 0.6 * wave);
+            // Waves rolling in to the shore: a crest travels in, breaks into white water
+            // near the sand, then another behind it. In time with the sound.
+            let d = -5.6 - p.z;
+            let ph = g.site.z;
+            let wob = 0.35 * sin(p.x * 0.25 + t * 0.2) + 0.2 * sin(p.x * 0.7 - t * 0.3);
+            var crest = 0.0;
+            for (var k = 0; k < 3; k++) {
+                let pk = fract(ph + f32(k) * 0.37);
+                let at = 7.0 * (1.0 - min(pk / 0.6, 1.0)) + wob;
+                let band = exp(-pow((d - at) / (0.18 + 0.25 * at / 7.0), 2.0));
+                let size = select(0.45, 1.0, k == 0) * smoothstep(7.5, 2.0, at);
+                crest += band * size * (1.0 - smoothstep(0.6, 0.66, pk));
+            }
+            let white = (1.0 - smoothstep(0.0, 1.0, d)) * (smoothstep(0.52, 0.6, ph) - smoothstep(0.75, 0.95, ph));
+            c += vec3<f32>(0.05, 0.06, 0.07) * (crest * (0.5 + 0.5 * w2) + white * (0.6 + 0.4 * w1));
+            // Moonlight glitter in a path toward the moon.
+            let moon_x = -0.5 / 0.7 * (-p.z);
+            let path = 1.0 - smoothstep(0.0, 2.0 + 0.04 * (-p.z), abs(p.x - moon_x));
+            let glint = smoothstep(0.62, 0.8, w2 * 0.7 + w1 * 0.5);
+            c += vec3<f32>(0.25, 0.27, 0.3) * path * glint * 0.4;
+            let surf = (1.0 - smoothstep(0.0, 0.5, p.z + 5.6 - 0.25 * sin(t * 0.6 + p.x * 0.4))) * smoothstep(-6.4, -5.6, p.z);
+            c += vec3<f32>(0.05, 0.055, 0.06) * surf * (0.6 + 0.4 * w2);
+            s.albedo = vec3<f32>(0.0);
+            s.spec = 0.0;
+            s.emit = c;
+        }
+        // Driftwood: silvered grey, smooth, with fine cracks along it.
+        case 22u: {
+            let along = noise2(vec2<f32>((p.x + p.z) * 3.0, p.y * 60.0));
+            let k = noise3(p * 40.0);
+            s.albedo = vec3<f32>(0.42, 0.40, 0.37) * (0.75 + 0.3 * along) * (0.9 + 0.15 * k);
+            s.height = along;
+            s.bump = 0.002;
+            s.spec = 0.04;
+        }
+        // Dressed stone blocks: big, pale and warm, each its own shade, fine mortar
+        // joints, smoke-darkened above the great fireplace.
+        case 23u: {
+            let b = bricks(q, vec2<f32>(0.46, 0.24), 0.012);
+            let id = b.y;
+            let k = fbm2(q * 4.0 + vec2<f32>(id * 11.0));
+            let tone = mix(vec3<f32>(0.46, 0.42, 0.36), vec3<f32>(0.58, 0.53, 0.45), id);
+            var c = tone * (0.8 + 0.3 * k) * (0.93 + 0.1 * noise2(q * 80.0));
+            c = mix(c, vec3<f32>(0.3, 0.28, 0.25), b.x);
+            // Soot over the opening of the great fireplace.
+            let over = smoothstep(0.95, 1.05, p.y) * (1.0 - smoothstep(1.2, 2.6, p.y));
+            let across = 1.0 - smoothstep(0.4, 1.0, abs(p.x));
+            if p.z > -0.05 && p.z < 0.45 {
+                c *= 1.0 - 0.7 * over * across * (0.6 + 0.4 * noise2(p.xy * 6.0));
+            }
+            s.albedo = c;
+            s.height = -b.x + 0.3 * k;
+            s.bump = 0.004;
+            s.ao = 1.0 - 0.3 * b.x;
+            s.spec = 0.03;
+        }
         // Brass.
         default: {
             s.albedo = vec3<f32>(0.5, 0.36, 0.14);
@@ -412,7 +505,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let ao = s.ao * (1.0 - 0.6 * in.ao);
     var c = s.albedo * (lit.diffuse + amb) * ao + lit.spec * s.spec + s.emit;
     // Outdoors, things far from the fire fade into the night.
-    if g.site.x > 0.5 && in.mat != 17u {
+    if g.site.x > 0.5 && g.site.x < 2.5 && in.mat != 17u && in.mat != 21u {
         let far = length(in.pos - g.eye.xyz);
         c = mix(c, vec3<f32>(0.003, 0.004, 0.008), smoothstep(2.5, 11.0, far) * 0.85);
     }

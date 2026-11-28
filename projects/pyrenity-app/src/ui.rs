@@ -43,6 +43,7 @@ pub enum Icon {
     Out = 20,
     Tinder = 21,
     Build = 22,
+    Help = 23,
 }
 
 pub const ATLAS: u32 = 1024;
