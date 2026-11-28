@@ -1,0 +1,15 @@
+# Builds and lights a fire from scratch, lets it catch, and checks it is burning.
+build classic oak
+light
+wait 1
+skip 300
+expect-power 2
+shot smoke-catch.png
+# A warm preset fire straight away, then undo back to the first one.
+clear
+build teepee pine warm 600
+expect-power 5
+shot smoke-teepee.png
+undo
+undo
+status

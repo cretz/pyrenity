@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="pyrenity" />
+    <meta name="theme-color" content="#120a06" />
+    <title>pyrenity</title>
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <canvas id="fire"></canvas>
+
+    <div id="loading" role="status" aria-label="Loading">
+      <div class="loading-name">pyrenity</div>
+      <div class="loading-ember"></div>
+    </div>
+
+    <div id="debug" class="hidden">
+      <input id="debug-cmd" placeholder="command, e.g. build teepee pine warm 600" autocomplete="off" />
+      <pre id="debug-out"></pre>
+    </div>
+
+    <input id="photo-input" type="file" accept="image/*" class="hidden" />
+
+    <div id="note-dialog" class="card hidden">
+      <h1>Write a note</h1>
+      <p class="soft">A worry to let go of, a wish, or a thank you. It burns away, and nothing is kept or sent anywhere.</p>
+      <textarea id="note-text" rows="5" maxlength="400" placeholder="Dear fire..."></textarea>
+      <div class="row">
+        <button id="note-cancel">Never mind</button>
+        <button id="note-burn" class="primary">Done</button>
+      </div>
+    </div>
+
+    <div id="nogpu" class="card hidden">
+      <h1>Oh, the fire won't light here</h1>
+      <p>This browser can't show the fireplace yet. It needs WebGPU, which recent Chrome, Edge and Safari have.</p>
+    </div>
+
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

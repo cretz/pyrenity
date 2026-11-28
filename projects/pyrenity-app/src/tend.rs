@@ -1,0 +1,845 @@
+//! Doing things to the fire, all the same way: pick what to do, and a see-through ghost
+//! shows it in the fire. Drag (or tap) to put the ghost where you want it, turn it if it
+//! is a log, then confirm, and it plays out (the poker slides in, a hand brings the log).
+//! Every ghost stays somewhere sensible: logs on the fire, a marshmallow in front of it,
+//! a photo lying on top.
+
+use glam::{Quat, Vec2, Vec3};
+use pyrenity_sim::World;
+use pyrenity_sim::command::Command;
+use pyrenity_sim::hearth::*;
+use pyrenity_sim::log::{Log, Shape};
+use pyrenity_sim::sheet::SheetKind;
+use pyrenity_sim::tinder::TinderKind;
+use pyrenity_sim::treats::Salt;
+use pyrenity_sim::wood::Wood;
+
+use crate::App;
+use crate::camera::Camera;
+use crate::meshgen::{Mesh, mat};
+
+/// Something to do in the fire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Poke,
+    Roll,
+    Move,
+    TakeOut,
+    AddLog,
+    Kindling,
+    Tinder,
+    Match,
+    Bellows,
+    Salt,
+    Marshmallow,
+    Photo { image: u32 },
+    Note { note: u32 },
+}
+
+impl Action {
+    pub fn title(self) -> &'static str {
+        match self {
+            Action::Poke => "Poke the fire",
+            Action::Roll => "Turn a log over",
+            Action::Move => "Move a log",
+            Action::TakeOut => "Take a log out",
+            Action::AddLog => "Add a log",
+            Action::Kindling => "Add kindling",
+            Action::Tinder => "Add tinder",
+            Action::Match => "Strike a match",
+            Action::Bellows => "Bellows",
+            Action::Salt => "Colorful salt",
+            Action::Marshmallow => "Roast a marshmallow",
+            Action::Photo { .. } => "Burn a photo",
+            Action::Note { .. } => "Burn a note",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Action::Poke => "Drag to aim the poker.",
+            Action::Roll | Action::TakeOut => "Tap the log you mean.",
+            Action::Move => "Tap a log, then drag it where it should go.",
+            Action::Match => "Drag to where it should catch.",
+            Action::Bellows => "Drag to aim the air.",
+            Action::Salt => "Drag to where it should land.",
+            Action::Marshmallow => "Drag to hold it nearer or farther from the flames.",
+            _ => "Drag to place it.",
+        }
+    }
+
+    /// The confirm button's word.
+    pub fn verb(self) -> &'static str {
+        match self {
+            Action::Poke => "Poke",
+            Action::Roll => "Turn it",
+            Action::Move => "Move it",
+            Action::TakeOut => "Take it out",
+            Action::AddLog => "Add it",
+            Action::Kindling | Action::Tinder => "Set it here",
+            Action::Match => "Strike",
+            Action::Bellows => "Puff",
+            Action::Salt => "Toss",
+            Action::Marshmallow => "Hold it here",
+            Action::Photo { .. } | Action::Note { .. } => "Lay it on",
+        }
+    }
+
+    /// Whether it stays chosen after being done (tools), or is done once (things added).
+    pub fn repeats(self) -> bool {
+        matches!(
+            self,
+            Action::Poke
+                | Action::Roll
+                | Action::TakeOut
+                | Action::Match
+                | Action::Bellows
+                | Action::Salt
+        )
+    }
+
+    /// A log ghost, turned and settled like a real log.
+    pub fn is_log(self) -> bool {
+        matches!(self, Action::AddLog | Action::Kindling | Action::Move)
+    }
+
+    /// Works on a log that is already there.
+    pub fn picks_log(self) -> bool {
+        matches!(self, Action::Roll | Action::TakeOut | Action::Move)
+    }
+}
+
+/// Where doing things is up to, and the choices for what gets added.
+#[derive(Clone, Debug)]
+pub struct Tending {
+    pub action: Option<Action>,
+    /// Where the ghost is.
+    pub spot: Option<Vec3>,
+    /// Logs: turned by hand, radians. None for the natural way.
+    pub yaw: Option<f32>,
+    /// The log worked on (turn over, take out, move).
+    pub target: Option<u32>,
+    /// A log ghost's resting place, once worked out.
+    pub settled: Option<(Vec3, Quat)>,
+    /// The resting place needs working out again.
+    pub stale: bool,
+    /// Why it cannot be done here, if it cannot.
+    pub problem: Option<&'static str>,
+    /// A finger or the mouse is moving the ghost.
+    pub dragging: bool,
+    /// Building a fire from nothing: come back to the build bar after each thing.
+    pub building: bool,
+    pub wood: Wood,
+    pub shape: Shape,
+    /// 0 small, 1 medium, 2 big.
+    pub size: u32,
+    pub damp: bool,
+    pub tinder: TinderKind,
+    pub salt: Salt,
+    since_settle: f32,
+    last_poke: f32,
+}
+
+impl Default for Tending {
+    fn default() -> Tending {
+        Tending {
+            action: None,
+            spot: None,
+            yaw: None,
+            target: None,
+            settled: None,
+            stale: false,
+            problem: None,
+            dragging: false,
+            building: false,
+            wood: Wood::Oak,
+            shape: Shape::Round,
+            size: 1,
+            damp: false,
+            tinder: TinderKind::Paper,
+            salt: Salt::Copper,
+            since_settle: 0.0,
+            last_poke: -10.0,
+        }
+    }
+}
+
+impl Tending {
+    /// Radius and length of a new log of the chosen size and shape.
+    pub fn dims(&self) -> (f32, f32) {
+        let r = match self.size {
+            0 => 0.04,
+            2 => 0.07,
+            _ => 0.055,
+        };
+        let r = match self.shape {
+            Shape::Round => r,
+            Shape::Half => r * 1.25,
+            Shape::Quarter => r * 1.5,
+        };
+        (r, 0.32 + r * 1.5)
+    }
+}
+
+/// How much wood the fireplace holds before it is full.
+const MAX_WOOD_M3: f32 = 0.03;
+const MAX_LOGS: usize = 16;
+
+/// Whether there is room for another log. A campfire's ring holds far more.
+pub fn room_for_log(world: &World) -> bool {
+    let vol: f32 = world
+        .logs
+        .iter()
+        .map(|l| std::f32::consts::PI * l.radius * l.radius * l.length * l.remaining())
+        .sum();
+    let k = match world.site {
+        pyrenity_sim::site::Site::Hearth => 1.0,
+        pyrenity_sim::site::Site::Campfire => 2.6,
+    };
+    vol < MAX_WOOD_M3 * k && (world.logs.len() as f32) < MAX_LOGS as f32 * k
+}
+
+/// Where a ray first enters a log: (log id, distance).
+pub fn pick_log(world: &World, from: Vec3, dir: Vec3) -> Option<(u32, f32)> {
+    let mut best: Option<(u32, f32)> = None;
+    for log in &world.logs {
+        let to = log.pos - from;
+        let t_mid = to.dot(dir);
+        let miss = (to - dir * t_mid).length();
+        if miss > log.length * 0.6 + log.radius * 2.0 {
+            continue;
+        }
+        let start = (t_mid - log.length).max(0.0);
+        let end = t_mid + log.length;
+        let mut t = start;
+        while t < end {
+            // Logs are a touch easier to hit than their exact shape.
+            if log.push_out(from + dir * t, 0.012).is_some() {
+                if best.is_none_or(|b| t < b.1) {
+                    best = Some((log.id, t));
+                }
+                break;
+            }
+            t += 0.004;
+        }
+    }
+    best
+}
+
+/// Where a ray meets the top of the fire bed. Pointing past it, the nearest spot on it.
+pub fn pick_bed(world: &World, from: Vec3, dir: Vec3) -> Vec3 {
+    let mut t = 0.0;
+    while t < 8.0 {
+        let p = from + dir * t;
+        if world.site.inside(p, 0.06) {
+            let (h, _) = world.support.at(p.x, p.z);
+            if p.y <= h {
+                return clamp_to_bed(world, p, 0.04);
+            }
+        }
+        if p.y < -0.2 {
+            break;
+        }
+        t += 0.004;
+    }
+    // Missed: where the ray crosses the height of the grate, kept inside.
+    let y = GRATE_Y + 0.05;
+    let t = if dir.y.abs() > 1e-4 {
+        ((y - from.y) / dir.y).max(0.0)
+    } else {
+        1.0
+    };
+    clamp_to_bed(world, from + dir * t, 0.04)
+}
+
+/// A spot kept inside the firebox, on top of what is there.
+fn clamp_to_bed(world: &World, p: Vec3, margin: f32) -> Vec3 {
+    let q = world.site.clamp_xz(p, margin + 0.02);
+    let (h, _) = world.support.at(q.x, q.z);
+    Vec3::new(q.x, h, q.z)
+}
+
+/// Where a log set down at `pos` (turned `rot`) comes to rest, found by letting it fall
+/// in a copy of the fire.
+pub fn settle_preview(world: &World, log: Log) -> (Vec3, Quat) {
+    let mut w = world.clone();
+    w.actions.clear();
+    w.logs.retain(|l| l.id != log.id);
+    let id = log.id;
+    w.logs.push(log);
+    w.settle(1.5);
+    w.logs
+        .iter()
+        .find(|l| l.id == id)
+        .map(|l| (l.pos, l.rot))
+        .unwrap_or((Vec3::ZERO, Quat::IDENTITY))
+}
+
+/// The way a log lies across the room: its yaw, radians.
+fn yaw_of(rot: Quat) -> f32 {
+    let a = rot * Vec3::X;
+    (-a.z).atan2(a.x)
+}
+
+/// The poker's angle in: from the front and a little to the right, from above.
+const POKE_DIR: Vec3 = Vec3::new(-0.45, -0.4, -1.0);
+
+impl App {
+    /// A view for doing things: the fire bed near, from a little above.
+    pub fn tend_camera(&self) -> Camera {
+        let aspect = self.renderer.aspect();
+        let paper = matches!(
+            self.tending.action,
+            Some(Action::Photo { .. } | Action::Note { .. })
+        );
+        let close = self.tending.action == Some(Action::Marshmallow);
+        let mut c = Camera {
+            eye: Vec3::new(0.0, 0.85, 0.85),
+            target: Vec3::new(0.0, 0.08, -0.2),
+            fov_y: 42f32.to_radians(),
+        };
+        if close {
+            c.eye = Vec3::new(0.08, 0.62, 0.62);
+            c.target = Vec3::new(0.0, 0.16, -0.16);
+        }
+        // Tall screens: the whole firebox across, the fire low in the view so the strip
+        // of choices at the top does not cover it.
+        if aspect < 1.2 {
+            c.eye = Vec3::new(0.0, 0.95, 1.3);
+            c.target = Vec3::new(0.0, 0.34, -0.2);
+            if close {
+                c.eye = Vec3::new(0.06, 0.72, 0.88);
+                c.target = Vec3::new(0.0, 0.3, -0.16);
+            }
+        }
+        // Outdoors the ring is wider: further back and higher.
+        if self.world.site == pyrenity_sim::site::Site::Campfire && !paper && !close {
+            c.eye = if aspect < 1.2 {
+                Vec3::new(0.0, 1.55, 1.55)
+            } else {
+                Vec3::new(0.0, 1.2, 1.0)
+            };
+            c.target = Vec3::new(0.0, if aspect < 1.2 { 0.25 } else { 0.05 }, -0.25);
+        }
+        // Paper: looking down onto the top of the fire, where it will lie.
+        if paper {
+            c.eye = Vec3::new(0.0, 0.62, if aspect < 1.2 { 0.62 } else { 0.42 });
+            c.target = Vec3::new(0.0, 0.12, -0.13);
+        }
+        c
+    }
+
+    fn pointer_ray(&self, p: Vec2) -> (Vec3, Vec3) {
+        let (w, h) = self.renderer.size();
+        let ndc = Vec2::new(p.x / w as f32 * 2.0 - 1.0, 1.0 - p.y / h as f32 * 2.0);
+        self.camera.ray(self.renderer.aspect(), ndc)
+    }
+
+    /// Starts doing something: its ghost shows at once, somewhere sensible.
+    pub fn begin(&mut self, action: Action) {
+        self.world.rebuild_support();
+        let t = &mut self.tending;
+        t.action = Some(action);
+        t.yaw = None;
+        t.target = None;
+        t.settled = None;
+        t.problem = None;
+        t.dragging = false;
+        t.stale = true;
+        t.since_settle = 10.0;
+        let bed = |x: f32, z: f32| clamp_to_bed(&self.world, Vec3::new(x, 0.0, z), 0.04);
+        let spot = match action {
+            Action::Marshmallow => match self.world.marshmallow {
+                Some(m) => m.at,
+                None => Vec3::new(0.05, 0.3, -0.03),
+            },
+            Action::Match => self
+                .world
+                .tinder
+                .iter()
+                .find(|t| t.flame <= 0.0)
+                .map(|t| t.pos)
+                .unwrap_or_else(|| bed(0.0, -0.12)),
+            Action::Tinder => bed(0.0, -0.18),
+            // Paper goes on the crest of the front log (or the front of the bed), where it
+            // can be watched as it goes.
+            Action::Photo { .. } | Action::Note { .. } => {
+                let mut best = bed(0.0, -0.09);
+                let mut z = -0.06;
+                while z > -0.26 {
+                    let p = bed(0.0, z);
+                    if p.y > best.y + 0.004 {
+                        best = p;
+                    } else if p.y < best.y - 0.01 {
+                        break;
+                    }
+                    z -= 0.01;
+                }
+                best
+            }
+            _ => bed(0.0, -0.2),
+        };
+        self.tending.spot = Some(spot);
+        if action.picks_log() {
+            // The log most in view: high and toward the front.
+            self.tending.target = self
+                .world
+                .logs
+                .iter()
+                .filter(|l| !l.held)
+                .max_by(|a, b| {
+                    let s = |l: &Log| l.pos.y + l.pos.z * 0.5 + l.radius;
+                    s(a).total_cmp(&s(b))
+                })
+                .map(|l| l.id);
+            if action == Action::Move {
+                // Nowhere new yet.
+                self.tending.spot = None;
+            }
+        }
+        self.refresh_problem();
+    }
+
+    /// Stops doing it, leaving everything as it was.
+    pub fn end_action(&mut self) {
+        self.tending.action = None;
+        self.tending.spot = None;
+        self.tending.target = None;
+        self.tending.settled = None;
+        self.tending.problem = None;
+        self.tending.dragging = false;
+        self.ghosts.clear();
+        self.ghost_mesh = None;
+        self.view.highlight = None;
+    }
+
+    /// The pointer pressed or moved to `p` on the fire while doing something.
+    pub fn aim(&mut self, p: Vec2, pressed: bool) {
+        let Some(action) = self.tending.action else {
+            return;
+        };
+        let (from, dir) = self.pointer_ray(p);
+        match action {
+            Action::Roll | Action::TakeOut => {
+                if let Some((id, _)) = pick_log(&self.world, from, dir) {
+                    self.tending.target = Some(id);
+                }
+            }
+            Action::Move => {
+                // A press on a log picks it, unless one is picked and being dragged.
+                if pressed
+                    && let Some((id, _)) = pick_log(&self.world, from, dir)
+                    && (self.tending.target != Some(id) || self.tending.spot.is_none())
+                {
+                    if self.tending.target != Some(id) {
+                        self.tending.target = Some(id);
+                        self.tending.spot = None;
+                        self.tending.yaw = None;
+                        self.tending.settled = None;
+                    }
+                    return;
+                }
+                if self.tending.target.is_some() {
+                    self.tending.spot = Some(pick_bed(&self.world, from, dir));
+                    self.tending.stale = true;
+                }
+            }
+            Action::Marshmallow => {
+                // On an upright plane at the front of the fire: never behind it.
+                let z = -0.04;
+                let t = if dir.z.abs() > 1e-4 {
+                    ((z - from.z) / dir.z).max(0.0)
+                } else {
+                    1.0
+                };
+                let q = from + dir * t;
+                let at = Vec3::new(q.x.clamp(-0.36, 0.36), q.y.clamp(0.16, 0.6), z);
+                self.tending.spot = Some(at);
+                if self.world.marshmallow.is_some() {
+                    let _ = self.world.apply(&Command::Marshmallow { at });
+                }
+            }
+            _ => {
+                self.tending.spot = Some(pick_bed(&self.world, from, dir));
+                self.tending.stale = true;
+            }
+        }
+        self.refresh_problem();
+    }
+
+    /// Turns a log ghost another eighth of the way round.
+    pub fn turn_ghost(&mut self) {
+        let natural = self.tending.settled.map(|(_, r)| yaw_of(r)).unwrap_or(0.0);
+        let y = self.tending.yaw.unwrap_or(natural);
+        self.tending.yaw = Some(y + std::f32::consts::FRAC_PI_4);
+        self.tending.stale = true;
+        self.tending.since_settle = 10.0;
+    }
+
+    /// The new log as chosen, at `spot`, not yet settled.
+    fn ghost_log(&self, spot: Vec3) -> Option<Log> {
+        let action = self.tending.action?;
+        // Side to side, as logs are usually laid. Turn it to go across.
+        let yaw = self.tending.yaw.unwrap_or(0.0);
+        let mut log = match action {
+            Action::AddLog => {
+                let (r, len) = self.tending.dims();
+                Log::new(
+                    u32::MAX,
+                    self.tending.wood,
+                    self.tending.shape,
+                    r,
+                    len,
+                    77,
+                    0.1,
+                )
+            }
+            Action::Kindling => Log::new(
+                u32::MAX,
+                kindling_wood(self.tending.wood),
+                Shape::Quarter,
+                0.03,
+                0.3,
+                78,
+                0.08,
+            ),
+            Action::Move => {
+                let id = self.tending.target?;
+                let l = self.world.logs.iter().find(|l| l.id == id)?.clone();
+                let yaw = self.tending.yaw.unwrap_or(yaw_of(l.rot));
+                let mut l = l;
+                l.rot = Quat::from_rotation_y(yaw);
+                l.pos = spot + Vec3::Y * (l.radius + 0.03);
+                return Some(l);
+            }
+            _ => return None,
+        };
+        let roll = if log.shape == Shape::Round {
+            0.0
+        } else {
+            -std::f32::consts::FRAC_PI_2
+        };
+        log.rot = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(roll);
+        log.pos = spot + Vec3::Y * (log.radius + 0.03);
+        Some(log)
+    }
+
+    fn refresh_problem(&mut self) {
+        let t = &self.tending;
+        let problem = match t.action {
+            Some(Action::AddLog | Action::Kindling) if !room_for_log(&self.world) => {
+                Some("The fire is full. Let it burn down a little first.")
+            }
+            Some(Action::Roll | Action::TakeOut) if t.target.is_none() => Some("Tap a log first."),
+            Some(Action::Move) if t.target.is_none() => Some("Tap the log to move."),
+            Some(Action::Move) if t.spot.is_none() => Some("Now drag it where it should go."),
+            Some(Action::Roll | Action::TakeOut | Action::Move | Action::Poke)
+                if self.world.logs.is_empty() =>
+            {
+                Some("There are no logs yet.")
+            }
+            Some(a) if a.is_log() => match t.settled {
+                Some((pos, _))
+                    if !self.world.site.inside(pos, -0.02)
+                        || (self.world.site == pyrenity_sim::site::Site::Hearth
+                            && pos.z > -0.03) =>
+                {
+                    Some("It would roll out from there.")
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        self.tending.problem = problem;
+    }
+
+    /// Each frame while doing something: works out where a log ghost will rest (when the
+    /// finger stops), and builds the ghosts to draw.
+    pub fn update_ghosts(&mut self, dt: f32) {
+        self.ghosts.clear();
+        self.ghost_mesh = None;
+        let Some(action) = self.tending.action else {
+            self.view.highlight = None;
+            return;
+        };
+        self.view.highlight = if action.picks_log() {
+            self.tending.target
+        } else {
+            None
+        };
+        let bad = self.tending.problem.is_some();
+        self.tending.since_settle += dt;
+        if action.is_log() {
+            let Some(spot) = self.tending.spot else {
+                return;
+            };
+            let Some(mut log) = self.ghost_log(spot) else {
+                return;
+            };
+            // Work out the resting place when the ghost is still, or now and then while
+            // it moves.
+            let due = !self.tending.dragging || self.tending.since_settle > 0.35;
+            if self.tending.stale && due {
+                self.world.rebuild_support();
+                let settled = settle_preview(&self.world, log.clone());
+                self.tending.settled = Some(settled);
+                self.tending.stale = self.tending.dragging;
+                self.tending.since_settle = 0.0;
+                self.refresh_problem();
+            }
+            if !self.tending.dragging
+                && let Some((pos, rot)) = self.tending.settled
+            {
+                log.pos = pos;
+                log.rot = rot;
+            }
+            let mark = if self.tending.problem.is_some() {
+                3.0
+            } else {
+                2.0
+            };
+            self.ghosts.push(crate::view::instance(&log, 0, mark));
+            return;
+        }
+        let Some(spot) = self.tending.spot else {
+            return;
+        };
+        let mut m = Mesh::default();
+        match action {
+            Action::Poke => {
+                let tip = spot + Vec3::Y * 0.01;
+                let back = -POKE_DIR.normalize();
+                m.rod(
+                    tip,
+                    tip + back * pyrenity_sim::physics::POKER_LEN,
+                    0.009,
+                    8,
+                    mat::IRON,
+                );
+                m.sphere(tip + back * 0.004, 0.012, mat::IRON);
+            }
+            Action::Match => {
+                let tip = spot + Vec3::Y * 0.015;
+                let back = Vec3::new(0.25, 0.5, 1.0).normalize();
+                m.rod(tip, tip + back * 0.07, 0.0025, 6, mat::STICK);
+                m.tinted_sphere(tip, 0.005, 0.0, 0.7);
+            }
+            Action::Bellows => {
+                let nozzle = spot + Vec3::new(0.0, 0.03, 0.07);
+                let from = Vec3::new(spot.x * 0.6, 0.1, 0.32);
+                m.rod(nozzle, from, 0.01, 8, mat::BRASS);
+                let back = (from - nozzle).normalize();
+                let side = back.cross(Vec3::Y).normalize();
+                let c = from + back * 0.08;
+                m.rounded_box(
+                    c - Vec3::new(0.07, 0.015, 0.08) - side * 0.0,
+                    c + Vec3::new(0.07, 0.015, 0.08),
+                    0.01,
+                    mat::MANTEL,
+                );
+            }
+            Action::Salt => {
+                let (hue, _) = salt_color(self.tending.salt);
+                let hand = spot + Vec3::Y * 0.28;
+                m.tinted_sphere(hand, 0.024, hue, 0.95);
+                for k in 0..6 {
+                    let a = k as f32 * 1.7;
+                    let p =
+                        hand + Vec3::new(a.cos() * 0.01, -0.04 - 0.035 * k as f32, a.sin() * 0.01);
+                    m.tinted_sphere(p, 0.0035, hue, 0.9);
+                }
+            }
+            Action::Marshmallow => {
+                if self.world.marshmallow.is_none() {
+                    m = crate::meshgen::marshmallow(spot, 0.0, 0.0, 0.0);
+                }
+            }
+            Action::Tinder => {
+                crate::meshgen::tinder(&mut m, self.tending.tinder, spot, Quat::IDENTITY, 0.0, 7);
+            }
+            Action::Photo { .. } | Action::Note { .. } => {
+                // The paper itself is drawn as a ghost sheet (see `ghost_sheet`).
+            }
+            _ => {}
+        }
+        if bad {
+            m.mark_bad();
+        }
+        if !m.indices.is_empty() {
+            self.ghost_mesh = Some(m);
+        }
+    }
+
+    /// A photo or note about to be laid on: lying flat on top of the fire at the ghost.
+    pub fn ghost_sheet(&self) -> Option<pyrenity_sim::sheet::Sheet> {
+        let (kind, size) = match self.tending.action? {
+            Action::Photo { image } => {
+                let pic = self.paper.pictures.get(&image)?;
+                (SheetKind::Photo { image }, pic.paper_size(0.16))
+            }
+            Action::Note { note } => {
+                let pic = self.paper.pictures.get(&note)?;
+                (SheetKind::Note { note }, pic.paper_size(0.14))
+            }
+            _ => return None,
+        };
+        let spot = self.tending.spot?;
+        let mut s = pyrenity_sim::sheet::Sheet::new(
+            u32::MAX - 1,
+            kind,
+            size,
+            spot,
+            Quat::from_rotation_y(self.tending.yaw.unwrap_or(0.0)),
+            5,
+        );
+        for p in &mut s.pos {
+            let (h, _) = self.world.support.at(p.x, p.z);
+            p.y = h + 0.012;
+        }
+        Some(s)
+    }
+
+    /// Goes ahead with what the ghost shows.
+    pub fn confirm(&mut self) {
+        let Some(action) = self.tending.action else {
+            return;
+        };
+        if self.tending.problem.is_some() {
+            return;
+        }
+        let spot = self.tending.spot;
+        match action {
+            Action::Poke => {
+                let Some(at) = spot else { return };
+                let hard = self.time - self.tending.last_poke < 1.2;
+                self.tending.last_poke = self.time;
+                let _ = self.apply(&Command::Poke {
+                    at: at - Vec3::Y * 0.01,
+                    dir: POKE_DIR,
+                    hard,
+                });
+            }
+            Action::Roll => {
+                if let Some(id) = self.tending.target {
+                    let _ = self.apply(&Command::Roll { id, away: true });
+                }
+            }
+            Action::TakeOut => {
+                if let Some(id) = self.tending.target.take() {
+                    let _ = self.apply(&Command::TakeOut { id });
+                }
+            }
+            Action::Move => {
+                if let (Some(id), Some((pos, rot))) =
+                    (self.tending.target.take(), self.tending.settled)
+                {
+                    let _ = self.apply(&Command::Carry { id, pos, rot });
+                }
+            }
+            Action::AddLog | Action::Kindling => {
+                let Some((pos, rot)) = self.tending.settled else {
+                    return;
+                };
+                let (wood, shape, (radius, length), damp) = if action == Action::AddLog {
+                    (
+                        self.tending.wood,
+                        self.tending.shape,
+                        self.tending.dims(),
+                        self.tending.damp,
+                    )
+                } else {
+                    (
+                        kindling_wood(self.tending.wood),
+                        Shape::Quarter,
+                        (0.03, 0.3),
+                        false,
+                    )
+                };
+                let _ = self.apply(&Command::Bring {
+                    wood,
+                    shape,
+                    radius,
+                    length,
+                    pos,
+                    rot,
+                    damp,
+                });
+            }
+            Action::Tinder => {
+                let Some(at) = spot else { return };
+                let _ = self.apply(&Command::AddTinder {
+                    kind: self.tending.tinder,
+                    pos: at + Vec3::Y * self.tending.tinder.size() * 0.35,
+                });
+            }
+            Action::Match => {
+                let Some(at) = spot else { return };
+                let _ = self.apply(&Command::Light {
+                    at: at + Vec3::Y * 0.01,
+                });
+            }
+            Action::Bellows => {
+                let Some(at) = spot else { return };
+                let _ = self.apply(&Command::Bellows {
+                    at: at + Vec3::new(0.0, 0.03, 0.07),
+                    dir: Vec3::new(0.0, -0.1, -1.0),
+                    power: 1.0,
+                });
+                self.menus.bellows = 3.0;
+            }
+            Action::Salt => {
+                let Some(at) = spot else { return };
+                let _ = self.apply(&Command::Sprinkle {
+                    salt: self.tending.salt,
+                    at,
+                });
+            }
+            Action::Marshmallow => {
+                let Some(at) = spot else { return };
+                let _ = self.apply(&Command::Marshmallow { at });
+                // Stays chosen: drag to move it, then enjoy it.
+                return;
+            }
+            Action::Photo { .. } | Action::Note { .. } => {
+                let Some(s) = self.ghost_sheet() else { return };
+                let _ = self.apply(&Command::AddSheet {
+                    kind: s.kind,
+                    size: s.size,
+                    at: s.center() + Vec3::Y * 0.02,
+                    rot: Quat::from_rotation_y(self.tending.yaw.unwrap_or(0.0)),
+                });
+                // Close in to watch it go.
+                self.follow = self.world.sheets.last().map(|s| s.id);
+                self.end_action();
+                return;
+            }
+        }
+        if action.repeats() {
+            self.tending.stale = true;
+            if action.picks_log() && action != Action::Roll {
+                self.tending.target = None;
+            }
+            self.refresh_problem();
+        } else {
+            self.end_action();
+        }
+    }
+}
+
+/// Kindling is split softwood whatever the logs are.
+fn kindling_wood(w: Wood) -> Wood {
+    match w {
+        Wood::Pine | Wood::Cedar | Wood::Birch | Wood::Driftwood => w,
+        _ => Wood::Pine,
+    }
+}
+
+/// A salt's color for drawing: hue (0 to 1) and how it is called.
+pub fn salt_color(s: Salt) -> (f32, &'static str) {
+    match s {
+        Salt::Copper => (0.45, "Copper: blue-green"),
+        Salt::Strontium => (0.0, "Strontium: red"),
+        Salt::Lithium => (0.93, "Lithium: pink"),
+        Salt::Potassium => (0.78, "Potassium: lilac"),
+    }
+}
