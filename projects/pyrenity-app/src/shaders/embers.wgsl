@@ -60,7 +60,8 @@ fn update(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     s.pos = vec4<f32>(p, s.pos.w - dt);
     // Cooling: fast in the air, slow once landed.
-    let rate = select(0.6, 0.25, length(v) < 0.05);
+    // Salt sparks (4000 and up) carry their hue there: they fade by lifetime instead.
+    let rate = select(select(0.6, 0.25, length(v) < 0.05), 0.0, s.vel.w >= 4000.0);
     s.vel = vec4<f32>(v, s.vel.w - s.vel.w * rate * dt);
     if s.vel.w < 380.0 || p.y > 1.4 {
         s.pos.w = 0.0;

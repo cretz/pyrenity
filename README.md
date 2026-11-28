@@ -1,8 +1,15 @@
 # pyrenity
 
+**Sit by the fire at [pyrenity.tv](https://pyrenity.tv)**
+
+[![A fire burning in a brick fireplace](docs/fireplace.jpg)](https://pyrenity.tv)
+
 A cozy fireplace to sit by. Real fire, not a looping video: the logs char, crack and glow,
 flames lick and curl, sparks drift up, and coals settle into a warm bed as the evening
 goes on.
+
+Sit in front of a brick fireplace, in a castle hall's great stone one, at a campfire under
+the stars, or on a beach by the waves.
 
 Watch it, or tend it. Pick a fire that is already burning, or build one yourself from oak,
 pine, birch, cedar, cherry or driftwood, light it with a match, and look after it: poke it,
@@ -21,6 +28,11 @@ It works in a web browser with WebGPU (recent Chrome, Edge and Safari), on compu
 tablets and phones.
 
 **Under development.**
+
+## Built by AI
+
+This project is written by AI, with a person steering it. Pull requests are not accepted.
+Issues are welcome: bugs, ideas and feedback all help shape it.
 
 ## License
 

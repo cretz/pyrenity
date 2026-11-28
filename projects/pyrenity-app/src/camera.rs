@@ -152,7 +152,12 @@ impl Rig {
 
     /// Closer (factor below 1) or farther.
     pub fn zoom(&mut self, factor: f32) {
-        self.dist = (self.dist * factor).clamp(0.12, 4.5);
+        let far = if self.site == pyrenity_sim::site::Site::Castle {
+            6.0
+        } else {
+            4.5
+        };
+        self.dist = (self.dist * factor).clamp(0.12, far);
     }
 
     /// Slides the whole view by (dx, dy) pixels on a screen `height` pixels tall.

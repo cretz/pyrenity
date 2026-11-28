@@ -104,8 +104,9 @@ impl Marshmallow {
 }
 
 impl World {
-    /// Salts and marshmallows over `dt` sim seconds.
-    pub(crate) fn step_treats(&mut self, dt: f32, real_dt: f32) {
+    /// Salts over `dt` sim seconds, marshmallows over `treat_dt` (real time, or sim time
+    /// when treats run with the fire).
+    pub(crate) fn step_treats(&mut self, dt: f32, treat_dt: f32) {
         if let Some(s) = &mut self.salted {
             // Salt burns off over a minute or two.
             s.strength -= dt / 110.0;
@@ -114,8 +115,8 @@ impl World {
             }
         }
         if let Some(m) = &mut self.marshmallow {
-            m.held += real_dt;
-            m.turn += real_dt * 1.3;
+            m.held += treat_dt;
+            m.turn += treat_dt * 1.3;
             // Toasts by the heat where it is held: hot air and the glow of the flames.
             let t_air = self.air.temp_at(m.at);
             let rad = self.air.radiant_at(
@@ -123,14 +124,14 @@ impl World {
                 Vec3::new(m.turn.cos(), 0.0, m.turn.sin()).normalize() * 0.3 + Vec3::NEG_Z,
             );
             let heat = ((t_air - 60.0) / 500.0).max(0.0) + rad / 25_000.0;
-            m.toast = (m.toast + real_dt * heat * 0.06).min(1.0);
+            m.toast = (m.toast + treat_dt * heat * 0.06).min(1.0);
             if m.burning <= 0.0 && (t_air > 420.0 || m.toast > 0.88) {
                 m.burning = 0.2;
                 self.events.push(Event::Catch { at: m.at });
             }
             if m.burning > 0.0 {
-                m.burning = (m.burning + real_dt * 0.8).min(1.0);
-                m.toast = (m.toast + real_dt * 0.12).min(1.0);
+                m.burning = (m.burning + treat_dt * 0.8).min(1.0);
+                m.toast = (m.toast + treat_dt * 0.12).min(1.0);
             }
         }
     }

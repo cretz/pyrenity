@@ -407,7 +407,7 @@ pub fn room() -> Mesh {
             v(x, CEILING, WALL_Z),
             v(x, CEILING, ROOM_FRONT),
         ];
-        if s < 0.0 {
+        if s > 0.0 {
             c.reverse();
         }
         m.quad(c, mat::PLASTER);
@@ -476,7 +476,7 @@ pub fn room() -> Mesh {
             v(x, CEILING, WALL_Z),
             v(x, CEILING, 0.0),
         ];
-        if s > 0.0 {
+        if s < 0.0 {
             c.reverse();
         }
         m.quad(c, mat::PLASTER);

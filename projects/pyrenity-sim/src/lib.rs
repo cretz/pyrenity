@@ -231,11 +231,14 @@ impl World {
             return;
         }
         let sim_dt = BURN_TICK * self.settings.time_scale.max(0.0);
-        let steps = (sim_dt / MAX_STEP).ceil().max(1.0) as usize;
-        let dt = sim_dt / steps as f32;
         self.smoke.clear();
-        for _ in 0..steps {
-            self.burn_step(dt);
+        // A zero time scale holds the burn still (no zero-length steps).
+        if sim_dt > 0.0 {
+            let steps = (sim_dt / MAX_STEP).ceil().max(1.0) as usize;
+            let dt = sim_dt / steps as f32;
+            for _ in 0..steps {
+                self.burn_step(dt);
+            }
         }
         // Paper burns at its own pace, real time unless asked otherwise.
         let paper_dt = if self.settings.treats_real_time {
@@ -243,7 +246,11 @@ impl World {
         } else {
             sim_dt
         };
-        let steps = (paper_dt / MAX_STEP).ceil().max(1.0) as usize;
+        let steps = if paper_dt > 0.0 {
+            (paper_dt / MAX_STEP).ceil().max(1.0) as usize
+        } else {
+            0
+        };
         for _ in 0..steps {
             for s in &mut self.sheets {
                 s.step_burn(
@@ -257,7 +264,7 @@ impl World {
         }
         self.sheets.retain(|s| !s.done());
         self.ticks += 1;
-        self.step_treats(sim_dt, BURN_TICK);
+        self.step_treats(sim_dt, paper_dt);
         self.tend();
     }
 

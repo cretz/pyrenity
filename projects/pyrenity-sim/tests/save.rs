@@ -63,3 +63,45 @@ fn a_fire_comes_back_burning_just_as_hard() {
     println!("a minute on: {a:.0} W kept going, {b:.0} W loaded");
     assert!(b > a * 0.6, "the loaded fire died down: {b} vs {a}");
 }
+
+#[test]
+fn sized_tinder_keeps_its_fuel() {
+    let mut w = World::new(4);
+    for scale in [0.5, 2.0] {
+        w.apply(&Command::AddTinder {
+            kind: pyrenity_sim::tinder::TinderKind::Paper,
+            pos: w.site.center() + glam::Vec3::new(0.0, 0.1, 0.0),
+            scale,
+        })
+        .unwrap();
+    }
+    for t in &mut w.tinder {
+        t.fuel = t.fuel0 * 0.5;
+    }
+    let back = World::load_bytes(&w.save_bytes()).unwrap();
+    for (a, b) in w.tinder.iter().zip(&back.tinder) {
+        assert!((a.fuel - b.fuel).abs() < 1e-3, "{} vs {}", a.fuel, b.fuel);
+        assert!((b.burnt - 0.5).abs() < 1e-3);
+    }
+}
+
+#[test]
+fn zero_time_scale_holds_still() {
+    let mut w = World::new(5);
+    w.apply(&Command::Build {
+        layout: Layout::Teepee,
+        wood: Wood::Oak,
+        warm: Some(600.0),
+    })
+    .unwrap();
+    w.apply(&Command::TimeScale { scale: 0.0 }).unwrap();
+    for _ in 0..20 {
+        w.tick();
+    }
+    assert!(
+        w.logs
+            .iter()
+            .flat_map(|l| &l.cells)
+            .all(|c| c.gas.is_finite() && c.glow.is_finite())
+    );
+}

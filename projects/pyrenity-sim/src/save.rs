@@ -169,6 +169,8 @@ impl World {
     /// A fire from saved bytes.
     pub fn load_bytes(bytes: &[u8]) -> Result<World, String> {
         let mut r = Reader(bytes, 0);
+        // Tinder fuel as saved, kept until its saved size is read.
+        let mut saved_fuel: Vec<f32> = Vec::new();
         if r.take(4)? != MAGIC {
             return Err("not a pyrenity save".into());
         }
@@ -244,6 +246,7 @@ impl World {
                 }
             }
             let n = r.u16()? as usize;
+            saved_fuel.clear();
             for _ in 0..n {
                 let id = r.u32()?;
                 let kind = crate::tinder::TinderKind::ALL
@@ -255,7 +258,9 @@ impl World {
                 let seed = r.u32()?;
                 let mut t = crate::tinder::Tinder::new(id, kind, pos, seed);
                 t.rot = rot;
-                t.fuel = r.f32()?.clamp(0.0, t.fuel0);
+                let fuel = r.f32()?.max(0.0);
+                saved_fuel.push(fuel);
+                t.fuel = fuel.min(t.fuel0);
                 t.flame = r.f32()?.clamp(0.0, 1.0);
                 t.burnt = 1.0 - t.fuel / t.fuel0;
                 world.tinder.push(t);
@@ -274,13 +279,15 @@ impl World {
             world.set_site(site);
         }
         if version >= 4 {
-            for t in &mut world.tinder {
+            for (i, t) in world.tinder.iter_mut().enumerate() {
                 let scale = r.f32()?.clamp(0.4, 3.0);
-                let (fuel, flame) = (t.fuel / t.fuel0, t.flame);
+                let (rot, flame) = (t.rot, t.flame);
+                let fuel = saved_fuel.get(i).copied().unwrap_or(t.fuel);
                 *t = crate::tinder::Tinder::sized(t.id, t.kind, t.pos, t.seed, scale);
-                t.fuel = t.fuel0 * fuel;
+                t.rot = rot;
+                t.fuel = fuel.min(t.fuel0);
                 t.flame = flame;
-                t.burnt = 1.0 - fuel;
+                t.burnt = 1.0 - t.fuel / t.fuel0;
             }
             world.settings.treats_real_time = r.u8()? != 0;
         }

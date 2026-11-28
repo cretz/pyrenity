@@ -46,7 +46,7 @@ pub fn hall() -> Mesh {
             v(x, CEILING, BACK),
             v(x, CEILING, HALL_FRONT),
         ];
-        if s < 0.0 {
+        if s > 0.0 {
             c.reverse();
         }
         m.quad(c, mat::ASHLAR);
@@ -110,7 +110,7 @@ pub fn hall() -> Mesh {
             v(x, top, BACK),
             v(x, top, 0.0),
         ];
-        if s > 0.0 {
+        if s < 0.0 {
             c.reverse();
         }
         m.quad(c, mat::ASHLAR);

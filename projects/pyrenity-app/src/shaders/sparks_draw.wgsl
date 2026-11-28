@@ -47,8 +47,8 @@ fn vs_spark(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) ->
     let mid = (a + b) * 0.5;
     o.clip = vec4<f32>((mid + off) * c0.w, c0.z, c0.w);
     let fade = clamp(s.pos.w * 2.0, 0.0, 1.0);
-    // Over 4000: a colored spark (salt), its hue in the thousands.
-    if s.vel.w > 4000.0 {
+    // 4000 and over: a colored spark (salt), its hue in the thousands.
+    if s.vel.w >= 4000.0 {
         let h = fract((s.vel.w - 4000.0) / 1000.0) * 6.0;
         let hue = clamp(vec3<f32>(abs(h - 3.0) - 1.0, 2.0 - abs(h - 2.0), 2.0 - abs(h - 4.0)), vec3<f32>(0.0), vec3<f32>(1.0));
         o.color = mix(vec3<f32>(1.0), hue, 0.85) * 3.0 * fade;
