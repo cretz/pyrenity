@@ -861,11 +861,17 @@ fn frame_input<'a>(
         style: tune.style,
         flame_near,
         wave,
-        cover: world
-            .sheets
-            .iter()
-            .map(|s| (s.center, s.size.x.max(s.size.y) * 0.5, s.cover()))
-            .max_by(|a, b| a.2.total_cmp(&b.2)),
+        covers: {
+            let mut c: Vec<_> = world
+                .sheets
+                .iter()
+                .map(|s| (s.center, s.size.x.max(s.size.y) * 0.5, s.cover()))
+                .filter(|c| c.1 > 0.0 && c.2 > 0.0)
+                .collect();
+            // The most whole first, as the fire shader takes only so many.
+            c.sort_by(|a, b| b.2.total_cmp(&a.2));
+            c
+        },
         fire_power: power,
         logs: &view.instances,
         sheets,

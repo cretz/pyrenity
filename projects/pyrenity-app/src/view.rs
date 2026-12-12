@@ -337,20 +337,21 @@ impl View {
                 continue;
             }
             let at = sum / w;
-            // Under paper still whole, held down.
-            let mut w = w;
+            // Under paper still whole, held down. Only its strength: the tint stays the
+            // average over the whole clump.
+            let mut strength = w;
             for &(c, r, k) in covers {
                 let d = Vec3::new(at.x - c.x, 0.0, at.z - c.z).length();
                 if d < r && top < c.y + 0.02 {
-                    w *= 1.0 - 0.9 * k;
+                    strength *= 1.0 - 0.9 * k;
                 }
             }
-            if w < 40.0 {
+            if strength < 40.0 {
                 continue;
             }
             self.tongues.push(Emitter {
                 pos: [at.x, top, at.z, 0.0],
-                val: [w, 0.0, ta / w, tb / w],
+                val: [strength, 0.0, ta / w, tb / w],
             });
         }
         // Steady order, so each clump keeps its own flicker.

@@ -293,7 +293,13 @@ fn keep_log_in(world: &World, p: Vec3, yaw: f32, half: f32, r: f32) -> Vec3 {
     let q = match world.site {
         pyrenity_sim::site::Site::Hearth | pyrenity_sim::site::Site::Castle => {
             let fb = world.site.firebox().unwrap_or(Firebox::HEARTH);
-            let z = p.z.clamp(-fb.depth + ez + 0.02, -0.03 - ez * 0.5);
+            // A log longer than the firebox is deep, lying front to back: the middle.
+            let (lo, hi) = (-fb.depth + ez + 0.02, -0.03 - ez * 0.5);
+            let z = if lo <= hi {
+                p.z.clamp(lo, hi)
+            } else {
+                (lo + hi) * 0.5
+            };
             let hw = (fb.half_width_at(z) - ex - 0.02).max(0.0);
             Vec3::new(p.x.clamp(-hw, hw), p.y, z)
         }
@@ -826,13 +832,15 @@ impl App {
                 for i in 0..3 {
                     let a = yaw + i as f32 * std::f32::consts::TAU / 3.0;
                     let out = Vec3::new(a.cos(), 0.0, a.sin());
+                    // Room across the floor only, tested well up from it, so a low floor
+                    // (a campfire's pit) does not cut the search short.
                     let mut d = off + 0.01;
-                    while d < ideal
-                        && self
-                            .world
+                    while d < ideal && {
+                        let q = c + out * (d + 0.005);
+                        self.world
                             .site
-                            .inside(c + out * (d + 0.005) + Vec3::Y * 0.05, -(r + 0.02))
-                    {
+                            .inside(Vec3::new(q.x, 0.3, q.z), -(r + 0.02))
+                    } {
                         d += 0.005;
                     }
                     let run = (d - off).clamp(0.0, len * 0.95);
@@ -1418,5 +1426,20 @@ pub fn salt_color(s: Salt) -> (f32, &'static str) {
         Salt::Strontium => (0.0, "Strontium: red"),
         Salt::Lithium => (0.93, "Lithium: pink"),
         Salt::Potassium => (0.78, "Potassium: lilac"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A big log lying front to back is longer than the hearth is deep: it goes in the
+    /// middle, not out of the firebox (and the bounds do not cross).
+    #[test]
+    fn long_log_crosswise_in_the_hearth() {
+        let world = World::new(1);
+        let quarter = std::f32::consts::FRAC_PI_2;
+        let p = keep_log_in(&world, Vec3::new(0.0, 0.1, -0.2), quarter, 0.2125, 0.07);
+        assert!(p.z < 0.0 && p.z > -DEPTH, "{p}");
     }
 }

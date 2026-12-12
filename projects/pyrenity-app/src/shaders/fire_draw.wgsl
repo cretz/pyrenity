@@ -7,9 +7,10 @@ struct DrawParams {
     box_max: vec4<f32>,
     // x brightness, y 1 + style (0 soft, 1 lively), z frame, w fire res scale
     misc: vec4<f32>,
-    // Paper lying on the fire: middle and radius. The flames under it are held down.
-    cover: vec4<f32>,
-    // x how much of it is still whole
+    // Paper lying on the fire, up to four sheets: middle and radius. The flames under it
+    // are held down.
+    cover: array<vec4<f32>, 4>,
+    // How much of each is still whole, 0 for none.
     cover_k: vec4<f32>,
 };
 
@@ -117,9 +118,17 @@ fn fs_fire(in: FullOut) -> FireOut {
         // Flames right at the eye fade away, so a view in close is not a wall of glow.
         let near = max(dp.box_min.w, 0.22);
         // Over paper still whole, little flame comes through.
-        let over = (1.0 - smoothstep(dp.cover.w * 0.55, dp.cover.w * 1.05, length(p.xz - dp.cover.xz)))
-            * smoothstep(dp.cover.y - 0.015, dp.cover.y + 0.01, p.y);
-        let f = s.x * smoothstep(near * 0.15, near, t) * (1.0 - 0.9 * dp.cover_k.x * over);
+        var held = 1.0;
+        for (var i = 0; i < 4; i++) {
+            let k = dp.cover_k[i];
+            if k > 0.0 {
+                let cv = dp.cover[i];
+                let over = (1.0 - smoothstep(cv.w * 0.55, cv.w * 1.05, length(p.xz - cv.xz)))
+                    * smoothstep(cv.y - 0.015, cv.y + 0.01, p.y);
+                held *= 1.0 - 0.9 * k * over;
+            }
+        }
+        let f = s.x * smoothstep(near * 0.15, near, t) * held;
         if f > 0.004 || s.y > 0.004 {
             // Fine flicker on top of the grid's flow: rising, swirling noise stretched up
             // breaks the flame into tongues with dark gaps between.

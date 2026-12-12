@@ -219,9 +219,9 @@ pub struct FrameInput<'a> {
     pub flame_near: f32,
     /// Where the waves are at the beach, 0 to 1.
     pub wave: f32,
-    /// Paper lying on the fire (middle, radius, how much of it is still whole): the
-    /// flames under it are held down.
-    pub cover: Option<(Vec3, f32, f32)>,
+    /// Paper lying on the fire (middle, radius, how much of it is still whole), most whole
+    /// first: the flames under it are held down. The first `MAX_COVERS` count.
+    pub covers: Vec<(Vec3, f32, f32)>,
 }
 
 struct Target {
@@ -1473,11 +1473,11 @@ impl Renderer {
                 (self.frame % 64) as f32,
                 self.quality.fire_scale,
             ],
-            cover: match f.cover {
-                Some((c, r, _)) => [c.x, c.y, c.z, r],
-                None => [0.0, -10.0, 0.0, 0.0],
-            },
-            cover_k: [f.cover.map(|c| c.2).unwrap_or(0.0), 0.0, 0.0, 0.0],
+            cover: std::array::from_fn(|i| match f.covers.get(i) {
+                Some(&(c, r, _)) => [c.x, c.y, c.z, r],
+                None => [0.0, -10.0, 0.0, 1.0],
+            }),
+            cover_k: std::array::from_fn(|i| f.covers.get(i).map_or(0.0, |c| c.2)),
         };
         self.queue
             .write_buffer(&self.fire.draw_params, 0, bytemuck::bytes_of(&draw));
@@ -1831,9 +1831,12 @@ struct DrawParams {
     box_min: [f32; 4],
     box_max: [f32; 4],
     misc: [f32; 4],
-    cover: [f32; 4],
-    cover_k: [f32; 4],
+    cover: [[f32; 4]; MAX_COVERS],
+    cover_k: [f32; MAX_COVERS],
 }
+
+/// How many sheets of paper the fire shader holds flames down under.
+pub const MAX_COVERS: usize = 4;
 
 impl Fire {
     fn new(
