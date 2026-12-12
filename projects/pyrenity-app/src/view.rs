@@ -274,7 +274,12 @@ impl View {
                 val: [0.0, kg * 800.0, 0.0, 0.0],
             });
         }
-        self.gather_tongues();
+        let covers: Vec<(Vec3, f32, f32)> = world
+            .sheets
+            .iter()
+            .map(|s| (s.center, s.size.x.max(s.size.y) * 0.5, s.cover()))
+            .collect();
+        self.gather_tongues(&covers);
         // The bigger logs cast shadows from the firelight.
         self.occluders.clear();
         for log in &world.logs {
@@ -303,7 +308,7 @@ impl View {
     }
 
     /// Gathers flaming spots into clumps about 4 cm across, for flames drawn as tongues.
-    fn gather_tongues(&mut self) {
+    fn gather_tongues(&mut self, covers: &[(Vec3, f32, f32)]) {
         let cell = 0.045;
         // Per clump: weighted position, heat, top, and the two tints weighted.
         type Clump = (Vec3, f32, f32, f32, f32);
@@ -332,9 +337,21 @@ impl View {
                 continue;
             }
             let at = sum / w;
+            // Under paper still whole, held down. Only its strength: the tint stays the
+            // average over the whole clump.
+            let mut strength = w;
+            for &(c, r, k) in covers {
+                let d = Vec3::new(at.x - c.x, 0.0, at.z - c.z).length();
+                if d < r && top < c.y + 0.02 {
+                    strength *= 1.0 - 0.9 * k;
+                }
+            }
+            if strength < 40.0 {
+                continue;
+            }
             self.tongues.push(Emitter {
                 pos: [at.x, top, at.z, 0.0],
-                val: [w, 0.0, ta / w, tb / w],
+                val: [strength, 0.0, ta / w, tb / w],
             });
         }
         // Steady order, so each clump keeps its own flicker.

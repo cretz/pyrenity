@@ -175,6 +175,10 @@ pub const PICTURE_SIZE: u32 = 512;
 /// Room for previews of things being placed.
 const GHOST_VERTS: usize = 8192;
 const GHOST_INDICES: usize = 24576;
+/// Room for the small things in the fire and around it: tinder, and fireflies by the
+/// campfire.
+const PROPS_VERTS: usize = 32768;
+const PROPS_INDICES: usize = 98304;
 
 /// Everything a frame needs to know.
 pub struct FrameInput<'a> {
@@ -219,6 +223,9 @@ pub struct FrameInput<'a> {
     pub flame_near: f32,
     /// Where the waves are at the beach, 0 to 1.
     pub wave: f32,
+    /// Paper lying on the fire (middle, radius, how much of it is still whole), most whole
+    /// first: the flames under it are held down. The first `MAX_COVERS` count.
+    pub covers: Vec<(Vec3, f32, f32)>,
 }
 
 struct Target {
@@ -481,13 +488,13 @@ impl Renderer {
         let props_vb = gpu::buffer(
             d,
             "props vb",
-            (GHOST_VERTS * size_of::<meshgen::Vertex>()) as u64,
+            (PROPS_VERTS * size_of::<meshgen::Vertex>()) as u64,
             wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         );
         let props_ib = gpu::buffer(
             d,
             "props ib",
-            (GHOST_INDICES * 4) as u64,
+            (PROPS_INDICES * 4) as u64,
             wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
         );
         let ghost_mesh_vb = gpu::buffer(
@@ -1265,8 +1272,8 @@ impl Renderer {
         self.props_count = 0;
         if let Some(m) = f.props
             && !m.indices.is_empty()
-            && m.verts.len() <= GHOST_VERTS
-            && m.indices.len() <= GHOST_INDICES
+            && m.verts.len() <= PROPS_VERTS
+            && m.indices.len() <= PROPS_INDICES
         {
             self.queue
                 .write_buffer(&self.props_vb, 0, bytemuck::cast_slice(&m.verts));
@@ -1470,6 +1477,11 @@ impl Renderer {
                 (self.frame % 64) as f32,
                 self.quality.fire_scale,
             ],
+            cover: std::array::from_fn(|i| match f.covers.get(i) {
+                Some(&(c, r, _)) => [c.x, c.y, c.z, r],
+                None => [0.0, -10.0, 0.0, 1.0],
+            }),
+            cover_k: std::array::from_fn(|i| f.covers.get(i).map_or(0.0, |c| c.2)),
         };
         self.queue
             .write_buffer(&self.fire.draw_params, 0, bytemuck::bytes_of(&draw));
@@ -1823,7 +1835,12 @@ struct DrawParams {
     box_min: [f32; 4],
     box_max: [f32; 4],
     misc: [f32; 4],
+    cover: [[f32; 4]; MAX_COVERS],
+    cover_k: [f32; MAX_COVERS],
 }
+
+/// How many sheets of paper the fire shader holds flames down under.
+pub const MAX_COVERS: usize = 4;
 
 impl Fire {
     fn new(

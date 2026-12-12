@@ -138,8 +138,14 @@ impl Site {
         match self {
             Site::Hearth | Site::Castle => {
                 let f = self.firebox().unwrap_or(Firebox::HEARTH);
-                let z = p.z.clamp(-f.depth + margin, -margin);
-                let hw = f.half_width_at(z) - margin;
+                // A margin wider than half the firebox: the middle.
+                let (lo, hi) = (-f.depth + margin, -margin);
+                let z = if lo <= hi {
+                    p.z.clamp(lo, hi)
+                } else {
+                    -f.depth * 0.5
+                };
+                let hw = (f.half_width_at(z) - margin).max(0.0);
                 Vec3::new(p.x.clamp(-hw, hw), p.y, z)
             }
             Site::Campfire | Site::Beach => {

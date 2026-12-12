@@ -399,6 +399,9 @@ impl App {
                 t.scale,
             );
         }
+        if self.world.site == pyrenity_sim::site::Site::Campfire {
+            fireflies(&mut self.props, self.time);
+        }
     }
 
     /// Where the camera should be: as steered, close on paper being watched, near while
@@ -739,6 +742,7 @@ impl App {
         if let Ok(mut s) = self.synth.lock() {
             s.set_fire(self.view.fire_power(), hiss, sharp);
             s.waves = self.world.site == pyrenity_sim::site::Site::Beach;
+            s.night = self.world.site == pyrenity_sim::site::Site::Campfire;
             self.wave = s.wave_phase();
             s.hear(events, sharp);
         }
@@ -779,6 +783,37 @@ impl App {
 
     pub fn status(&self) -> String {
         self.world.summary()
+    }
+}
+
+/// Fireflies drifting among the trees round the campfire, each blinking on its own.
+fn fireflies(m: &mut meshgen::Mesh, time: f32) {
+    use pyrenity_sim::rng::hash01;
+    let c = pyrenity_sim::site::BED_CENTER;
+    for k in 0..36u32 {
+        let h = |i: u32| hash01(k, i);
+        // Mostly behind the fire and off to the sides, where the view looks.
+        let a = std::f32::consts::PI * (1.05 + 0.9 * h(1));
+        let r = 1.4 + 2.4 * h(2);
+        let speed = 0.05 + 0.08 * h(3);
+        let wander = Vec3::new(
+            (time * speed + h(4) * 9.0).sin() * 0.5,
+            (time * speed * 1.7 + h(5) * 9.0).sin() * 0.25,
+            (time * speed * 1.3 + h(6) * 9.0).cos() * 0.5,
+        );
+        let at = Vec3::new(c.x + a.cos() * r, 0.3 + 0.9 * h(7), c.z + a.sin() * r) + wander
+            - Vec3::Y * 0.2 * h(10);
+        // A slow blink: on for about half a second every few seconds.
+        let period = 2.5 + 3.0 * h(8);
+        let t = (time / period + h(9)).fract() * period;
+        let on = if t < 0.9 {
+            (std::f32::consts::PI * t / 0.9).sin().powi(2)
+        } else {
+            0.0
+        };
+        if on > 0.02 {
+            m.glow_sphere(at, 0.014, on);
+        }
     }
 }
 
@@ -826,6 +861,17 @@ fn frame_input<'a>(
         style: tune.style,
         flame_near,
         wave,
+        covers: {
+            let mut c: Vec<_> = world
+                .sheets
+                .iter()
+                .map(|s| (s.center, s.size.x.max(s.size.y) * 0.5, s.cover()))
+                .filter(|c| c.1 > 0.0 && c.2 > 0.0)
+                .collect();
+            // The most whole first, as the fire shader takes only so many.
+            c.sort_by(|a, b| b.2.total_cmp(&a.2));
+            c
+        },
         fire_power: power,
         logs: &view.instances,
         sheets,

@@ -483,6 +483,12 @@ fn surface(m: u32, p: vec3<f32>, n: vec3<f32>, uv: vec2<f32>) -> Surface {
             s.ao = 1.0 - 0.3 * b.x;
             s.spec = 0.03;
         }
+        // A firefly: a yellow-green glow, uv.x how bright.
+        case 24u: {
+            s.albedo = vec3<f32>(0.0);
+            s.spec = 0.0;
+            s.emit = vec3<f32>(0.55, 1.0, 0.2) * uv.x * 6.0;
+        }
         // Brass.
         default: {
             s.albedo = vec3<f32>(0.5, 0.36, 0.14);
@@ -505,7 +511,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let ao = s.ao * (1.0 - 0.6 * in.ao);
     var c = s.albedo * (lit.diffuse + amb) * ao + lit.spec * s.spec + s.emit;
     // Outdoors, things far from the fire fade into the night.
-    if g.site.x > 0.5 && g.site.x < 2.5 && in.mat != 17u && in.mat != 21u {
+    if g.site.x > 0.5 && g.site.x < 2.5 && in.mat != 17u && in.mat != 21u && in.mat != 24u {
         let far = length(in.pos - g.eye.xyz);
         c = mix(c, vec3<f32>(0.003, 0.004, 0.008), smoothstep(2.5, 11.0, far) * 0.85);
     }

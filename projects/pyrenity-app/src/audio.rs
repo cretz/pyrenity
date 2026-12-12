@@ -103,6 +103,116 @@ pub struct Synth {
     surf: [(f32, f32, f32, f32); 2],
     /// How present the sea is, eased in and out.
     sea: f32,
+    /// Out in the woods (by the campfire): crickets, and now and then an owl.
+    pub night: bool,
+    pub night_volume: f32,
+    woods: Woods,
+}
+
+/// A cricket: chirps of a few quick pulses, over and over, resting now and then.
+struct Cricket {
+    t: f32,
+    period: f32,
+    rest: f32,
+    pitch: f32,
+    pan: f32,
+    amp: f32,
+    osc: f32,
+}
+
+/// The woods at night around a campfire.
+struct Woods {
+    crickets: [Cricket; 3],
+    /// Seconds till the owl calls again.
+    owl_wait: f32,
+    /// A call under way: (seconds in, pitch, pan, oscillator phase).
+    owl: Option<(f32, f32, f32, f32)>,
+    /// How present it is, eased in and out.
+    amt: f32,
+}
+
+impl Woods {
+    fn new() -> Woods {
+        let c = |period: f32, pitch: f32, pan: f32, amp: f32| Cricket {
+            t: 0.0,
+            period,
+            rest: 0.0,
+            pitch,
+            pan,
+            amp,
+            osc: 0.0,
+        };
+        Woods {
+            crickets: [
+                c(0.62, 4400.0, -0.6, 0.016),
+                c(0.71, 4700.0, 0.5, 0.012),
+                c(0.83, 4150.0, 0.1, 0.008),
+            ],
+            owl_wait: 12.0,
+            owl: None,
+            amt: 0.0,
+        }
+    }
+
+    /// One sample, left and right.
+    fn tick(&mut self, n: &mut Noise, dt: f32) -> (f32, f32) {
+        let (mut l, mut r) = (0.0, 0.0);
+        const PULSE: f32 = 0.034;
+        for c in &mut self.crickets {
+            c.osc = (c.osc + c.pitch * dt).fract();
+            if c.rest > 0.0 {
+                c.rest -= dt;
+                continue;
+            }
+            c.t += dt;
+            if c.t >= c.period {
+                c.t -= c.period;
+                // Now and then a cricket stops for a while.
+                if n.next() < 0.03 {
+                    c.rest = n.range(2.0, 9.0);
+                }
+            }
+            // Three quick pulses at the start of each chirp.
+            let k = c.t / PULSE;
+            if k < 3.0 {
+                let within = k.fract() * PULSE;
+                if within < 0.02 {
+                    let e = (std::f32::consts::PI * within / 0.02).sin();
+                    let s = (std::f32::consts::TAU * c.osc).sin() * e * e * c.amp;
+                    l += s * (1.0 - c.pan) * 0.5;
+                    r += s * (1.0 + c.pan) * 0.5;
+                }
+            }
+        }
+        // A great horned owl far off: hoo, hoo-hoo, hooo.
+        self.owl_wait -= dt;
+        if self.owl_wait <= 0.0 && self.owl.is_none() {
+            self.owl = Some((0.0, n.range(300.0, 350.0), n.bi() * 0.7, 0.0));
+            self.owl_wait = n.range(25.0, 70.0);
+        }
+        if let Some(o) = &mut self.owl {
+            o.0 += dt;
+            const NOTES: [(f32, f32); 4] = [(0.0, 0.42), (0.72, 0.18), (0.98, 0.18), (1.45, 0.6)];
+            let mut e = 0.0;
+            let mut drop = 0.0;
+            for (start, len) in NOTES {
+                let u = (o.0 - start) / len;
+                if (0.0..1.0).contains(&u) {
+                    e = (std::f32::consts::PI * u).sin().powf(0.7);
+                    drop = u;
+                }
+            }
+            o.3 = (o.3 + o.1 * (1.0 - 0.07 * drop) * dt).fract();
+            let ph = std::f32::consts::TAU * o.3;
+            let s = (ph.sin() + 0.2 * (2.0 * ph).sin()) * e * 0.035;
+            l += s * (1.0 - o.2) * 0.5;
+            r += s * (1.0 + o.2) * 0.5;
+            if o.0 > 2.2 {
+                self.owl = None;
+            }
+        }
+        (l, r)
+    }
 }
 
 /// One wave's sound at `phase` (0 to 1): how loud, and how bright (a low-pass amount).
@@ -152,6 +262,9 @@ impl Synth {
             waves_volume: 0.6,
             surf: [(0.0, 8.5, 0.0, 0.0), (0.5, 10.5, 0.0, 0.0)],
             sea: 0.0,
+            night: false,
+            night_volume: 0.6,
+            woods: Woods::new(),
         }
     }
 
@@ -433,12 +546,12 @@ impl Synth {
                         } else {
                             0.0
                         };
-                        s += k.res.tick(x) * 2.2;
+                        s += k.res.tick(x) * 3.0;
                         if let Some((thump, amp)) = &mut k.thump {
                             s += thump.tick(x * *amp) * 3.0;
                         }
                     } else if c.age >= k.start + k.len * 6 {
-                        s += k.res.tick(0.0) * 2.2;
+                        s += k.res.tick(0.0) * 3.0;
                     }
                 }
                 let pan = c.pan;
@@ -468,6 +581,15 @@ impl Synth {
                     l += s * (1.0 - pan);
                     r += s * (1.0 + pan);
                 }
+            }
+            // The woods at night, round the campfire.
+            let goal = if self.night { 1.0 } else { 0.0 };
+            self.woods.amt += (goal - self.woods.amt) * dt * 0.5;
+            if self.woods.amt > 0.001 {
+                let (wl, wr) = self.woods.tick(&mut self.noise, dt);
+                let k = self.woods.amt * self.night_volume;
+                l += wl * k;
+                r += wr * k;
             }
             let (ml, mr) = self.music.tick(dt);
             let mv = self.music_volume;

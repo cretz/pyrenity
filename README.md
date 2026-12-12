@@ -27,8 +27,6 @@ Some small joys along the way:
 It works in a web browser with WebGPU (recent Chrome, Edge and Safari), on computers,
 tablets and phones.
 
-**Under development.**
-
 ## Built by AI
 
 This project is written by AI, with a person steering it. Pull requests are not accepted.
