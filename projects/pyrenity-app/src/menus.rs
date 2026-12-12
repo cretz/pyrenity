@@ -98,6 +98,18 @@ fn title_case(s: &str) -> String {
 }
 
 /// Tinder kinds, then kindling, as choices.
+/// How new logs go in: one (lying or leaning in), or a few laid together.
+fn lay_labels() -> Vec<String> {
+    strings(&[
+        "One, lying",
+        "One, leaning in",
+        "A pair",
+        "Pair + one across",
+        "Cabin square",
+        "Teepee of three",
+    ])
+}
+
 fn tinder_labels() -> Vec<String> {
     let mut v: Vec<String> = TinderKind::ALL
         .iter()
@@ -853,7 +865,7 @@ impl App {
                 group(self, &woods)
                     + group(self, &strings(&["Round", "Split in half", "Quarter"]))
                     + group(self, &strings(&["Small", "Medium", "Big", "Damp"]))
-                    + group(self, &lie)
+                    + group(self, &lay_labels())
             }
             Action::Kindling | Action::Tinder => {
                 group(self, &tinder_labels())
@@ -934,16 +946,35 @@ impl App {
                     changed = true;
                 }
                 y = ny;
+                // One log lying or leaning, or a few laid together.
+                let sel = match self.tending.lay {
+                    crate::tend::Lay::One => self.tending.lean as usize,
+                    lay => {
+                        crate::tend::Lay::ALL
+                            .iter()
+                            .position(|l| *l == lay)
+                            .unwrap_or(0)
+                            + 1
+                    }
+                };
                 let (_, hit) = self.choice_group(
                     area,
                     y,
-                    "How it sits",
-                    "add lean",
-                    &lie,
-                    Some(self.tending.lean as usize),
+                    "How they go in",
+                    "add lay",
+                    &lay_labels(),
+                    Some(sel),
                 );
                 if let Some(k) = hit {
-                    self.tending.lean = k == 1;
+                    if k < 2 {
+                        self.tending.lay = crate::tend::Lay::One;
+                        self.tending.lean = k == 1;
+                    } else {
+                        self.tending.lay = crate::tend::Lay::ALL[k - 1];
+                        self.tending.lean = false;
+                    }
+                    self.tending.group.clear();
+                    self.tending.stale = true;
                     changed = true;
                 }
             }
@@ -1316,7 +1347,8 @@ impl App {
 
     fn draw_music_panel(&mut self, size: Vec2) {
         let beach = self.world.site == pyrenity_sim::site::Site::Beach;
-        let (layers, fx, music, waves) = match self.synth.lock() {
+        let woods = self.world.site == pyrenity_sim::site::Site::Campfire;
+        let (layers, fx, music, waves, night) = match self.synth.lock() {
             Ok(s) => (
                 s.music
                     .layers
@@ -1326,6 +1358,7 @@ impl App {
                 s.fx_volume,
                 s.music_volume,
                 s.waves_volume,
+                s.night_volume,
             ),
             Err(_) => return,
         };
@@ -1333,6 +1366,12 @@ impl App {
         // play at once.
         let sliders: Vec<(&str, f32)> = if beach {
             vec![("Fire sounds", fx), ("Waves", waves), ("All music", music)]
+        } else if woods {
+            vec![
+                ("Fire sounds", fx),
+                ("Night sounds", night),
+                ("All music", music),
+            ]
         } else {
             vec![("Fire sounds", fx), ("All music", music)]
         };
@@ -1412,6 +1451,7 @@ impl App {
                 match label {
                     "Fire sounds" => s.fx_volume = v,
                     "Waves" => s.waves_volume = v,
+                    "Night sounds" => s.night_volume = v,
                     _ => s.music_volume = v,
                 }
             }

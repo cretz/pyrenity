@@ -4,6 +4,9 @@
 
 use std::f32::consts::TAU;
 
+mod carols;
+use carols::SONGS;
+
 /// A small fast random source.
 #[derive(Clone)]
 pub(crate) struct Noise(pub u64);
@@ -173,15 +176,18 @@ impl Reverb {
     }
 }
 
-/// A note: semitones from middle C (or `R` for a rest), and its length in eighth notes.
+/// A note: semitones from middle C (or `R` for a rest), and its length in ticks.
 type Note = (i8, u8);
 const R: i8 = i8::MIN;
 
-/// A carol: tempo, bar length, the melody, an optional second line, and a chord per bar
-/// (bass, then three chord tones, in semitones from middle C).
+/// A carol: tempo, bar and beat lengths, the melody, an optional second line, and a chord
+/// per bar (bass, then three chord tones, in semitones from middle C).
 struct Song {
-    eighths_per_min: f32,
+    /// Ticks are eighth notes, or sixteenths for tunes that need them.
+    ticks_per_min: f32,
+    /// Ticks to a bar, and to a beat.
     bar: u8,
+    beat: u8,
     lead: &'static [Note],
     counter: &'static [Note],
     chords: &'static [[i8; 4]],
@@ -197,299 +203,13 @@ struct Song {
 enum Accomp {
     /// Held strings, a cello under them and harp on the beats.
     Sustain,
-    /// Plucked strings on the beats.
+    /// Plucked strings on the beats, with sleigh bells.
     Pizz,
+    /// Plucked strings on the beats alone, for a dance.
+    Plucked,
     /// Bells ringing out the chord at each bar.
     Bells,
 }
-
-const C: [i8; 4] = [-12, 4, 7, 12];
-const F: [i8; 4] = [-19, 5, 9, 12];
-const G7: [i8; 4] = [-17, 2, 5, 11];
-const G: [i8; 4] = [-17, 2, 7, 11];
-const D: [i8; 4] = [-22, 2, 6, 9];
-
-// Silent Night (Gruber, 1818), in 6/8.
-const SILENT_LEAD: &[Note] = &[
-    (7, 3),
-    (9, 1),
-    (7, 2),
-    (4, 6),
-    (7, 3),
-    (9, 1),
-    (7, 2),
-    (4, 6),
-    (14, 4),
-    (14, 2),
-    (11, 6),
-    (12, 4),
-    (12, 2),
-    (7, 6),
-    (9, 4),
-    (9, 2),
-    (12, 3),
-    (11, 1),
-    (9, 2),
-    (7, 3),
-    (9, 1),
-    (7, 2),
-    (4, 6),
-    (9, 4),
-    (9, 2),
-    (12, 3),
-    (11, 1),
-    (9, 2),
-    (7, 3),
-    (9, 1),
-    (7, 2),
-    (4, 6),
-    (14, 4),
-    (14, 2),
-    (17, 3),
-    (14, 1),
-    (11, 2),
-    (12, 6),
-    (16, 6),
-    (12, 3),
-    (7, 1),
-    (4, 2),
-    (7, 3),
-    (5, 1),
-    (2, 2),
-    (0, 12),
-];
-const SILENT_COUNTER: &[Note] = &[
-    (R, 72),
-    (17, 12),
-    (16, 12),
-    (19, 6),
-    (17, 6),
-    (16, 12),
-    (16, 6),
-    (14, 6),
-    (12, 12),
-];
-const SILENT_CHORDS: &[[i8; 4]] = &[
-    C, C, C, C, G7, G7, C, C, F, F, C, C, F, F, C, C, G7, G7, C, C, C, G7, C, C,
-];
-
-// Deck the Halls (Welsh traditional), in 4/4.
-const DECK_LEAD: &[Note] = &[
-    (7, 3),
-    (5, 1),
-    (4, 2),
-    (2, 2),
-    (0, 2),
-    (2, 2),
-    (4, 2),
-    (0, 2),
-    (2, 1),
-    (4, 1),
-    (5, 1),
-    (2, 1),
-    (4, 3),
-    (2, 1),
-    (0, 2),
-    (-1, 2),
-    (0, 4),
-    (7, 3),
-    (5, 1),
-    (4, 2),
-    (2, 2),
-    (0, 2),
-    (2, 2),
-    (4, 2),
-    (0, 2),
-    (2, 1),
-    (4, 1),
-    (5, 1),
-    (2, 1),
-    (4, 3),
-    (2, 1),
-    (0, 2),
-    (-1, 2),
-    (0, 4),
-    (2, 3),
-    (4, 1),
-    (5, 2),
-    (2, 2),
-    (4, 3),
-    (5, 1),
-    (7, 2),
-    (2, 2),
-    (4, 1),
-    (6, 1),
-    (7, 2),
-    (9, 1),
-    (11, 1),
-    (12, 2),
-    (11, 2),
-    (9, 2),
-    (7, 4),
-    (7, 3),
-    (5, 1),
-    (4, 2),
-    (2, 2),
-    (0, 2),
-    (2, 2),
-    (4, 2),
-    (0, 2),
-    (9, 1),
-    (9, 1),
-    (9, 1),
-    (9, 1),
-    (7, 3),
-    (5, 1),
-    (4, 2),
-    (2, 2),
-    (0, 4),
-];
-const DECK_COUNTER: &[Note] = &[(R, 96), (16, 8), (16, 8), (17, 8), (16, 8)];
-const DECK_CHORDS: &[[i8; 4]] = &[C, C, G7, C, C, C, G7, C, G7, C, D, G, C, C, F, C];
-
-// The bell carol (Leontovych's Shchedryk, 1916), in 3/4: the four note figure over a
-// falling bass.
-const GM: [i8; 4] = [-17, 7, 10, 14];
-const GM_F: [i8; 4] = [-19, 7, 10, 14];
-const EB: [i8; 4] = [-21, 7, 10, 15];
-const D_MAJ: [i8; 4] = [-22, 6, 9, 14];
-const BELL_LEAD: &[Note] = &[
-    (10, 2),
-    (9, 1),
-    (10, 1),
-    (7, 2),
-    (10, 2),
-    (9, 1),
-    (10, 1),
-    (7, 2),
-    (10, 2),
-    (9, 1),
-    (10, 1),
-    (7, 2),
-    (10, 2),
-    (9, 1),
-    (10, 1),
-    (7, 2),
-    (10, 2),
-    (9, 1),
-    (10, 1),
-    (7, 2),
-    (10, 2),
-    (9, 1),
-    (10, 1),
-    (7, 2),
-    (10, 2),
-    (9, 1),
-    (10, 1),
-    (7, 2),
-    (10, 2),
-    (9, 1),
-    (10, 1),
-    (7, 2),
-    (10, 2),
-    (9, 1),
-    (10, 1),
-    (7, 2),
-    (10, 2),
-    (9, 1),
-    (10, 1),
-    (7, 2),
-    (10, 2),
-    (9, 1),
-    (10, 1),
-    (7, 2),
-    (10, 2),
-    (9, 1),
-    (10, 1),
-    (7, 2),
-    (10, 2),
-    (9, 1),
-    (10, 1),
-    (7, 2),
-    (10, 2),
-    (9, 1),
-    (10, 1),
-    (7, 2),
-    (10, 2),
-    (9, 1),
-    (10, 1),
-    (7, 2),
-    (10, 2),
-    (9, 1),
-    (10, 1),
-    (7, 2),
-];
-const BELL_COUNTER: &[Note] = &[
-    (R, 24),
-    (14, 2),
-    (12, 1),
-    (14, 1),
-    (10, 2),
-    (14, 2),
-    (12, 1),
-    (14, 1),
-    (10, 2),
-    (14, 2),
-    (12, 1),
-    (14, 1),
-    (10, 2),
-    (14, 2),
-    (12, 1),
-    (14, 1),
-    (10, 2),
-    (19, 6),
-    (17, 6),
-    (15, 6),
-    (14, 6),
-    (19, 6),
-    (17, 6),
-    (15, 6),
-    (14, 6),
-];
-const BELL_CHORDS: &[[i8; 4]] = &[
-    GM, GM_F, EB, D_MAJ, GM, GM_F, EB, D_MAJ, GM, GM_F, EB, D_MAJ, GM, GM_F, EB, D_MAJ,
-];
-
-const SONGS: [Song; 3] = [
-    Song {
-        eighths_per_min: 132.0,
-        bar: 6,
-        lead: SILENT_LEAD,
-        counter: SILENT_COUNTER,
-        chords: SILENT_CHORDS,
-        leads: [
-            Timbre::Flute,
-            Timbre::Strings,
-            Timbre::Clarinet,
-            Timbre::Horn,
-        ],
-        counter_timbre: Timbre::Celesta,
-        accomp: Accomp::Sustain,
-        key: 2,
-    },
-    Song {
-        eighths_per_min: 210.0,
-        bar: 8,
-        lead: DECK_LEAD,
-        counter: DECK_COUNTER,
-        chords: DECK_CHORDS,
-        leads: [Timbre::Glock, Timbre::Oboe, Timbre::Strings, Timbre::Flute],
-        counter_timbre: Timbre::Clarinet,
-        accomp: Accomp::Pizz,
-        key: 2,
-    },
-    Song {
-        eighths_per_min: 200.0,
-        bar: 6,
-        lead: BELL_LEAD,
-        counter: BELL_COUNTER,
-        chords: BELL_CHORDS,
-        leads: [Timbre::Celesta, Timbre::Pizz, Timbre::Glock, Timbre::Flute],
-        counter_timbre: Timbre::Strings,
-        accomp: Accomp::Bells,
-        key: 2,
-    },
-];
 
 /// Where the orchestra is in its program.
 #[derive(Default, Clone)]
@@ -498,7 +218,7 @@ struct Program {
     verse: u8,
     /// Songs begun so far, so each time through gets a different lead instrument.
     plays: u32,
-    /// Eighth notes into the verse.
+    /// Ticks into the verse.
     t: f32,
     /// Next note index and its start, for the lead and the counter line.
     cursor: [(usize, f32); 2],
@@ -636,9 +356,12 @@ impl Music {
     /// Turns a mood on or off, alongside the others.
     pub fn toggle(&mut self, mood: Mood) {
         let rate = self.rate;
+        // The orchestra starts somewhere new in its program each time.
+        let song = (self.noise.next() * SONGS.len() as f32) as usize % SONGS.len();
         if let Some(l) = self.layers.iter_mut().find(|l| l.mood == mood) {
             l.on = !l.on;
             l.program = Program {
+                song,
                 rest: 1.0,
                 ..Program::default()
             };
@@ -921,9 +644,29 @@ impl Music {
         let pace = self.layers[i].pace;
         let p = &mut self.layers[i].program;
         let song = &SONGS[p.song % SONGS.len()];
-        let eighths = dt * song.eighths_per_min / 60.0 * pace;
+        // Each time a carol comes round it is a different take: as written, with the other
+        // accompaniment, a little slower and a step up, or a little quicker and a step down.
+        // The program is 13 songs long, so a song meets each take in turn.
+        let take = p.plays as usize % 4;
+        let tempo = song.ticks_per_min * [1.0, 1.0, 0.94, 1.05][take];
+        let accomp = if take % 2 == 1 {
+            match song.accomp {
+                Accomp::Sustain => Accomp::Plucked,
+                Accomp::Plucked => Accomp::Sustain,
+                Accomp::Pizz => Accomp::Bells,
+                Accomp::Bells => Accomp::Pizz,
+            }
+        } else {
+            song.accomp
+        };
+        let counter_timbre = match (take % 2, song.counter_timbre) {
+            (0, tb) => tb,
+            (_, Timbre::Celesta) => Timbre::Strings,
+            _ => Timbre::Celesta,
+        };
+        let ticks = dt * tempo / 60.0 * pace;
         if p.rest > 0.0 {
-            p.rest -= eighths / song.bar as f32;
+            p.rest -= ticks / song.bar as f32;
             if p.rest <= 0.0 {
                 p.t = 0.0;
                 p.cursor = [(0, 0.0); 2];
@@ -932,11 +675,11 @@ impl Music {
             }
             return;
         }
-        p.t += eighths;
+        p.t += ticks;
         let t = p.t;
         let pick = (p.verse as u32 + p.plays * 2) as usize % song.leads.len();
-        let secs_per_eighth = 60.0 / (song.eighths_per_min * pace);
-        let key = song.key as i32;
+        let secs_per_tick = 60.0 / (tempo * pace);
+        let key = song.key as i32 + [0, 0, 2, -2][take];
         let midi = |semi: i8| 261.63 * 2f32.powf((semi as i32 + key) as f32 / 12.0);
         let mut starts: Vec<(f32, f32, Timbre, f32, f32)> = Vec::new();
         let mut new_chord = None;
@@ -949,8 +692,8 @@ impl Music {
             // For the other moods: the chord in their D frame.
             let d = |s: i8| s as i32 + key + 10;
             new_chord = Some([d(ch[0]) + 12, d(ch[1]), d(ch[2]), d(ch[3])]);
-            let bar_secs = song.bar as f32 * secs_per_eighth;
-            match song.accomp {
+            let bar_secs = song.bar as f32 * secs_per_tick;
+            match accomp {
                 Accomp::Sustain => {
                     starts.push((midi(ch[0] - 12), 0.07, Timbre::Strings, -0.2, bar_secs));
                     for (k, &s) in ch[1..].iter().enumerate() {
@@ -970,24 +713,26 @@ impl Music {
                         starts.push((midi(s), 0.03, Timbre::Bell, -0.5 + 0.5 * k as f32, 2.0));
                     }
                 }
-                Accomp::Pizz => {}
+                Accomp::Pizz | Accomp::Plucked => {}
             }
         }
         // Beats inside the bar: harp, plucked strings, sleigh bells.
-        let step = if song.bar == 6 { 3.0 } else { 2.0 };
+        let step = song.beat as f32;
         let beat_now = (beat_in_bar / step).floor();
-        let beat_before = ((beat_in_bar - eighths) / step).floor();
+        let beat_before = ((beat_in_bar - ticks) / step).floor();
         if beat_now != beat_before && (bar as usize) < song.chords.len() {
             let ch = song.chords[bar as usize];
             let k = beat_now as usize;
-            match song.accomp {
+            match accomp {
                 Accomp::Sustain => {
                     // A harp rolling up the chord.
                     let s = ch[1 + k % 3];
                     starts.push((midi(s), 0.05, Timbre::Harp, 0.3, 1.0));
                 }
-                Accomp::Pizz => {
-                    starts.push((440.0, 0.035, Timbre::Sleigh, 0.45, 0.2));
+                Accomp::Pizz | Accomp::Plucked => {
+                    if accomp == Accomp::Pizz {
+                        starts.push((440.0, 0.035, Timbre::Sleigh, 0.45, 0.2));
+                    }
                     if k.is_multiple_of(2) {
                         starts.push((midi(ch[0]), 0.09, Timbre::Pizz, -0.2, 0.3));
                     } else {
@@ -1029,9 +774,9 @@ impl Music {
                         };
                         (tb, amp, up)
                     } else {
-                        (song.counter_timbre, 0.05, 0)
+                        (counter_timbre, 0.05, 0)
                     };
-                    let hold = len as f32 * secs_per_eighth * 0.92;
+                    let hold = len as f32 * secs_per_tick * 0.92;
                     starts.push((
                         midi(semi + octave),
                         amp,

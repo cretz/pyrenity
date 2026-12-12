@@ -149,17 +149,9 @@ impl Sheet {
         p.scorch = 1.0;
     }
 
-    /// Moves the sheet. Photo paper is stiff card: it does not drape or sag. It comes
-    /// down and rests flat on the high points of what is under it, tipped a little to lie
-    /// on them. Heat makes it buckle and blister in place, and where it chars it curls up
-    /// and away from the burning edge. `dt` is real seconds.
-    pub fn step_motion(&mut self, support: &Support, _air: &Air, dt: f32) {
-        // It stays in the fire.
-        let keep = self.center;
-        self.center = support
-            .site
-            .clamp_xz(keep, self.size.x.max(self.size.y) * 0.35);
-        self.center.y = keep.y;
+    /// Where it would rest, as a stiff card: a plane through the high points of what is
+    /// under it (height of its middle, and how it is tipped).
+    fn rest_pose(&self, support: &Support) -> (f32, Quat) {
         // Where it would rest: a plane through the top of what is under its footprint.
         let yaw = {
             let a = self.rot * Vec3::X;
@@ -213,7 +205,44 @@ impl Sheet {
         }
         let rest_y = mean_h + lift + 0.004;
         let normal = flat * Vec3::new(-slope_x, 1.0, -slope_z).normalize();
-        let target_rot = Quat::from_rotation_arc(Vec3::Y, normal) * flat;
+        (rest_y, Quat::from_rotation_arc(Vec3::Y, normal) * flat)
+    }
+
+    /// Puts it straight down where it would rest, as for showing where it will lie.
+    pub fn rest_now(&mut self, support: &Support, air: &Air) {
+        self.center = support
+            .site
+            .clamp_xz(self.center, self.size.x.max(self.size.y) * 0.35);
+        let (y, rot) = self.rest_pose(support);
+        self.center.y = y;
+        self.rot = rot;
+        self.speed = 0.0;
+        self.step_motion(support, air, 0.0);
+    }
+
+    /// How much of it still lies whole, 0 to 1: not burning, burnt through or gone.
+    /// Flames under that part are held down by it.
+    pub fn cover(&self) -> f32 {
+        let whole = self
+            .patches
+            .iter()
+            .filter(|p| !p.gone && p.burning <= 0.0 && p.char_ < 0.5)
+            .count();
+        whole as f32 / self.patches.len().max(1) as f32
+    }
+
+    /// Moves the sheet. Photo paper is stiff card: it does not drape or sag. It comes
+    /// down and rests flat on the high points of what is under it, tipped a little to lie
+    /// on them. Heat makes it buckle and blister in place, and where it chars it curls up
+    /// and away from the burning edge. `dt` is real seconds.
+    pub fn step_motion(&mut self, support: &Support, _air: &Air, dt: f32) {
+        // It stays in the fire.
+        let keep = self.center;
+        self.center = support
+            .site
+            .clamp_xz(keep, self.size.x.max(self.size.y) * 0.35);
+        self.center.y = keep.y;
+        let (rest_y, target_rot) = self.rest_pose(support);
         // Comes down quickly (it is light), then rests.
         let fall = self.center.y - rest_y;
         if fall > 0.0 {

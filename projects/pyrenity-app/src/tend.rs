@@ -108,6 +108,39 @@ impl Action {
     }
 }
 
+/// How new logs go in: one at a time, or a few laid together as a start to a fire.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Lay {
+    #[default]
+    One,
+    /// Two side by side.
+    Pair,
+    /// Two apart and one across on top.
+    Across,
+    /// A layer of a log cabin: two apart, two across them.
+    Square,
+    /// Three leaning in to meet over the spot.
+    Teepee,
+}
+
+impl Lay {
+    pub const ALL: [Lay; 5] = [Lay::One, Lay::Pair, Lay::Across, Lay::Square, Lay::Teepee];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Lay::One => "one",
+            Lay::Pair => "pair",
+            Lay::Across => "across",
+            Lay::Square => "square",
+            Lay::Teepee => "teepee",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Lay> {
+        Lay::ALL.into_iter().find(|l| l.name() == s)
+    }
+}
+
 /// Where doing things is up to, and the choices for what gets added.
 #[derive(Clone, Debug)]
 pub struct Tending {
@@ -138,6 +171,12 @@ pub struct Tending {
     pub tinder_size: u32,
     /// Logs and kindling leaning in (for a teepee), rather than lying.
     pub lean: bool,
+    /// New logs one at a time or a few together.
+    pub lay: Lay,
+    /// A few logs laid together: where each will rest, once worked out.
+    pub group: Vec<(Vec3, Quat)>,
+    /// Where each of a few logs is drawn, gliding after where it should be.
+    shown_group: Vec<(Vec3, Quat)>,
     /// A long lighter rather than a match.
     pub lighter: bool,
     /// The lighting step after building: nothing burned before it.
@@ -168,6 +207,9 @@ impl Default for Tending {
             tinder: TinderKind::Paper,
             tinder_size: 1,
             lean: false,
+            lay: Lay::One,
+            group: Vec::new(),
+            shown_group: Vec::new(),
             lighter: false,
             lighting: false,
             salt: Salt::Copper,
@@ -224,17 +266,23 @@ fn height_cap(world: &World) -> f32 {
 
 /// How full of wood the fire is, 0 to 1 (1 is full).
 pub fn fullness(world: &World) -> f32 {
-    let vol: f32 = world
-        .logs
-        .iter()
-        .map(|l| std::f32::consts::PI * l.radius * l.radius * l.length * l.remaining())
-        .sum();
+    fullness_adding(world, 0.0, 0)
+}
+
+/// How full the fire would be with `n` more logs of `vol` cubic meters in all.
+pub fn fullness_adding(world: &World, vol: f32, n: usize) -> f32 {
+    let vol: f32 = vol
+        + world
+            .logs
+            .iter()
+            .map(|l| std::f32::consts::PI * l.radius * l.radius * l.length * l.remaining())
+            .sum::<f32>();
     let k = match world.site {
         pyrenity_sim::site::Site::Hearth => 1.0,
         pyrenity_sim::site::Site::Castle => 2.2,
         pyrenity_sim::site::Site::Campfire | pyrenity_sim::site::Site::Beach => 2.6,
     };
-    (vol / (MAX_WOOD_M3 * k)).max(world.logs.len() as f32 / (MAX_LOGS as f32 * k))
+    (vol / (MAX_WOOD_M3 * k)).max((world.logs.len() + n) as f32 / (MAX_LOGS as f32 * k))
 }
 
 /// A log spot kept so the whole log (not just its middle) stays inside, for a log of
@@ -319,6 +367,46 @@ pub fn pick_bed(world: &World, from: Vec3, dir: Vec3) -> Vec3 {
     clamp_to_bed(world, from + dir * t, 0.04)
 }
 
+/// Where a ray first touches something in the fire: a log anywhere on it (low down on
+/// its front, or its underside through a gap), tinder, or the grate or ground beneath.
+/// For a match or the poker, to reach low and under the pile, not just its top.
+pub fn pick_reach(world: &World, from: Vec3, dir: Vec3) -> Vec3 {
+    let mut t = 0.0;
+    let mut entered = false;
+    while t < 8.0 {
+        let p = from + dir * t;
+        if world.site.inside(p, 0.08) {
+            entered = true;
+            let floor = if world.site.outdoors() {
+                world.site.ground_y(p.x, p.z)
+            } else {
+                world.site.bed_y()
+            };
+            if p.y <= floor {
+                let q = world.site.clamp_xz(p, 0.03);
+                return Vec3::new(q.x, floor, q.z);
+            }
+            if world.logs.iter().any(|l| l.push_out(p, 0.004).is_some()) {
+                return world.site.clamp_xz(p - dir * 0.006, 0.02);
+            }
+            if world
+                .tinder
+                .iter()
+                .any(|k| (k.pos - p).length() < k.size() * 0.45)
+            {
+                return p;
+            }
+        } else if entered {
+            break;
+        }
+        if p.y < -0.2 {
+            break;
+        }
+        t += 0.005;
+    }
+    pick_bed(world, from, dir)
+}
+
 /// A spot kept inside the firebox, on top of what is there.
 fn clamp_to_bed(world: &World, p: Vec3, margin: f32) -> Vec3 {
     let q = world.site.clamp_xz(p, margin + 0.02);
@@ -340,6 +428,28 @@ pub fn settle_preview(world: &World, log: Log) -> (Vec3, Quat) {
         .find(|l| l.id == id)
         .map(|l| (l.pos, l.rot))
         .unwrap_or((Vec3::ZERO, Quat::IDENTITY))
+}
+
+/// Where a few logs set down together come to rest.
+pub fn settle_group(world: &World, logs: &[Log]) -> Vec<(Vec3, Quat)> {
+    let mut w = world.clone();
+    w.actions.clear();
+    for (i, log) in logs.iter().enumerate() {
+        let mut l = log.clone();
+        l.id = u32::MAX - i as u32;
+        w.logs.push(l);
+    }
+    w.settle(1.5);
+    (0..logs.len())
+        .map(|i| {
+            let id = u32::MAX - i as u32;
+            w.logs
+                .iter()
+                .find(|l| l.id == id)
+                .map(|l| (l.pos, l.rot))
+                .unwrap_or((logs[i].pos, logs[i].rot))
+        })
+        .collect()
 }
 
 /// The way a log lies across the room: its yaw, radians.
@@ -536,6 +646,10 @@ impl App {
                     let _ = self.world.apply(&Command::Marshmallow { at });
                 }
             }
+            Action::Match | Action::Poke => {
+                self.tending.spot = Some(pick_reach(&self.world, from, dir));
+                self.tending.stale = true;
+            }
             _ => {
                 let p = pick_bed(&self.world, from, dir);
                 let p = if action.is_log() { self.log_spot(p) } else { p };
@@ -638,6 +752,184 @@ impl App {
         Some(log)
     }
 
+    /// Whether new logs go in a few at a time.
+    fn laying_group(&self) -> bool {
+        self.tending.action == Some(Action::AddLog) && self.tending.lay != Lay::One
+    }
+
+    /// A few logs laid together around `spot`, as chosen, not yet settled; and for a
+    /// teepee, where they meet (held there while building).
+    fn group_logs(&self, spot: Vec3) -> (Vec<Log>, Option<(Vec3, f32)>) {
+        let Some(base) = self.ghost_log(spot) else {
+            return (Vec::new(), None);
+        };
+        let (r, len) = (base.radius, base.length);
+        let yaw = self.tending.yaw.unwrap_or(0.0);
+        let roll = if base.shape == Shape::Round {
+            Quat::IDENTITY
+        } else {
+            Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)
+        };
+        let mid = spot + Vec3::Y * (r + 0.03);
+        let along = Quat::from_rotation_y(yaw) * Vec3::X;
+        let side = Vec3::new(-along.z, 0.0, along.x);
+        let flat = |at: Vec3, turn: f32| {
+            let mut l = base.clone();
+            let y = yaw + turn;
+            l.rot = Quat::from_rotation_y(y) * roll;
+            let p = keep_log_in(&self.world, at, y, len * 0.5, r);
+            l.pos = Vec3::new(p.x, at.y, p.z);
+            l
+        };
+        let up = Vec3::Y * (r * 1.9);
+        let quarter = std::f32::consts::FRAC_PI_2;
+        match self.tending.lay {
+            Lay::One => (vec![base], None),
+            Lay::Pair => (
+                vec![
+                    flat(mid + side * (r * 1.1), 0.0),
+                    flat(mid - side * (r * 1.1), 0.0),
+                ],
+                None,
+            ),
+            Lay::Across => (
+                vec![
+                    flat(mid + side * (r * 1.9), 0.0),
+                    flat(mid - side * (r * 1.9), 0.0),
+                    flat(mid + up, quarter),
+                ],
+                None,
+            ),
+            Lay::Square => {
+                let gap = len * 0.34;
+                (
+                    vec![
+                        flat(mid + side * gap, 0.0),
+                        flat(mid - side * gap, 0.0),
+                        flat(mid + along * gap + up, quarter),
+                        flat(mid - along * gap + up, quarter),
+                    ],
+                    None,
+                )
+            }
+            Lay::Teepee => {
+                // Three leaning in on a small hub over the middle, held there while
+                // building. Each top rests just off the hub, so the logs never start out
+                // inside each other; each foot goes as far out as the walls allow that
+                // way, standing steeper where there is less room.
+                let hub = 0.03;
+                let off = hub + r;
+                let c = self.world.site.clamp_xz(spot, 0.1);
+                let floor = spot.y;
+                let ideal = off + len * 62f32.to_radians().cos();
+                let mut parts = Vec::with_capacity(3);
+                for i in 0..3 {
+                    let a = yaw + i as f32 * std::f32::consts::TAU / 3.0;
+                    let out = Vec3::new(a.cos(), 0.0, a.sin());
+                    let mut d = off + 0.01;
+                    while d < ideal
+                        && self
+                            .world
+                            .site
+                            .inside(c + out * (d + 0.005) + Vec3::Y * 0.05, -(r + 0.02))
+                    {
+                        d += 0.005;
+                    }
+                    let run = (d - off).clamp(0.0, len * 0.95);
+                    let rise = (run / len).clamp(0.0, 1.0).acos();
+                    let axis = (-out * rise.cos() + Vec3::Y * rise.sin()).normalize();
+                    let foot = Vec3::new(c.x, floor + r, c.z) + out * d;
+                    parts.push((axis, foot));
+                }
+                let top = parts
+                    .iter()
+                    .map(|(axis, foot)| (foot + *axis * len).y)
+                    .fold(f32::MAX, f32::min);
+                let logs = parts
+                    .into_iter()
+                    .map(|(axis, foot)| {
+                        let mut l = base.clone();
+                        l.rot = Quat::from_rotation_arc(Vec3::X, axis) * roll;
+                        l.pos = foot + axis * (len * 0.5) + Vec3::Y * 0.005;
+                        l
+                    })
+                    .collect();
+                (logs, Some((Vec3::new(c.x, top - r, c.z), hub)))
+            }
+        }
+    }
+
+    /// Why a few logs together can't go here, if they can't.
+    fn group_problem(&self) -> Option<&'static str> {
+        let spot = self.tending.spot?;
+        let (logs, _) = self.group_logs(spot);
+        let n = logs.len();
+        let vol: f32 = logs
+            .iter()
+            .map(|l| std::f32::consts::PI * l.radius * l.radius * l.length)
+            .sum();
+        // As for one log: room for all but the last of them.
+        if n > 1 && fullness_adding(&self.world, vol * (n - 1) as f32 / n as f32, n - 1) >= 1.0 {
+            return Some("Not enough room for all of them. Try fewer, or smaller.");
+        }
+        if self.tending.group.len() != n {
+            return None;
+        }
+        for &(pos, rot) in &self.tending.group {
+            if !self.world.site.inside(pos, -0.02)
+                || (self.world.site == pyrenity_sim::site::Site::Hearth && pos.z > -0.03)
+            {
+                return Some("They would roll out from there.");
+            }
+            if pos.y > height_cap(&self.world) {
+                return Some("Too high: the pile would topple. Try lower down.");
+            }
+            if self.tending.lay != Lay::Teepee && (rot * Vec3::X).y.abs() > 0.6 {
+                return Some("One would stand on end there. Try another spot.");
+            }
+        }
+        None
+    }
+
+    /// Each frame laying a few logs together: settles them when still, and draws them.
+    fn update_group_ghosts(&mut self, dt: f32, spot: Vec3) {
+        let (logs, prop) = self.group_logs(spot);
+        let due = !self.tending.dragging || self.tending.since_settle > 0.35;
+        if self.tending.stale && due {
+            self.world.rebuild_support();
+            let mut w = self.world.clone();
+            if let Some(p) = prop {
+                w.props.push(p);
+            }
+            self.tending.group = settle_group(&w, &logs);
+            self.tending.stale = self.tending.dragging;
+            self.tending.since_settle = 0.0;
+            self.refresh_problem();
+        }
+        let ready = !self.tending.dragging && self.tending.group.len() == logs.len();
+        let k = 1.0 - (-dt * 16.0).exp();
+        let mark = if self.tending.problem.is_some() {
+            3.0
+        } else {
+            2.0
+        };
+        let glide = self.tending.shown_group.len() == logs.len() && dt > 0.0;
+        let mut shown = Vec::with_capacity(logs.len());
+        for (i, mut log) in logs.into_iter().enumerate() {
+            if ready {
+                (log.pos, log.rot) = self.tending.group[i];
+            }
+            if glide {
+                let (p, r) = self.tending.shown_group[i];
+                log.pos = p.lerp(log.pos, k);
+                log.rot = r.slerp(log.rot, k);
+            }
+            shown.push((log.pos, log.rot));
+            self.ghosts.push(crate::view::instance(&log, 0, mark));
+        }
+        self.tending.shown_group = shown;
+    }
+
     /// Where leaning sticks meet: the prop already there, or where one would go for a
     /// stick with its foot at `spot` (center, radius).
     fn lean_prop(&self, spot: Vec3) -> (Vec3, f32) {
@@ -680,6 +972,7 @@ impl App {
             {
                 Some("There are no logs yet.")
             }
+            Some(Action::AddLog) if self.laying_group() => self.group_problem(),
             Some(Action::AddLog | Action::Kindling) if t.lean && self.lean_problem().is_some() => {
                 self.lean_problem()
             }
@@ -724,6 +1017,10 @@ impl App {
             let Some(spot) = self.tending.spot else {
                 return;
             };
+            if self.laying_group() {
+                self.update_group_ghosts(dt, spot);
+                return;
+            }
             let Some(mut log) = self.ghost_log(spot) else {
                 return;
             };
@@ -889,10 +1186,7 @@ impl App {
             Quat::from_rotation_y(self.tending.yaw.unwrap_or(0.0)),
             5,
         );
-        for p in &mut s.pos {
-            let (h, _) = self.world.support.at(p.x, p.z);
-            p.y = h + 0.012;
-        }
+        s.rest_now(&self.world.support, &self.world.air);
         Some(s)
     }
 
@@ -932,6 +1226,36 @@ impl App {
                 {
                     let _ = self.apply(&Command::Carry { id, pos, rot });
                 }
+            }
+            Action::AddLog if self.laying_group() => {
+                let Some(spot) = spot else { return };
+                let (logs, prop) = self.group_logs(spot);
+                if logs.is_empty() || self.tending.group.len() != logs.len() {
+                    return;
+                }
+                let (radius, length) = self.tending.dims();
+                let poses = self.tending.group.clone();
+                for (i, (pos, rot)) in poses.into_iter().enumerate() {
+                    let bring = Command::Bring {
+                        wood: self.tending.wood,
+                        shape: self.tending.shape,
+                        radius,
+                        length,
+                        pos,
+                        rot,
+                        damp: self.tending.damp,
+                    };
+                    // One undo takes them all back out.
+                    if i == 0 {
+                        let _ = self.apply(&bring);
+                        if let Some((at, radius)) = prop {
+                            let _ = self.world.apply(&Command::Prop { at, radius });
+                        }
+                    } else {
+                        let _ = self.world.apply(&bring);
+                    }
+                }
+                self.refresh();
             }
             Action::AddLog | Action::Kindling => {
                 let Some((pos, rot)) = self.tending.settled else {
@@ -1067,6 +1391,8 @@ impl App {
             self.tending.stale = true;
             self.tending.settled = None;
             self.tending.shown = None;
+            self.tending.group.clear();
+            self.tending.shown_group.clear();
             if action.picks_log() && action != Action::Roll {
                 self.tending.target = None;
             }

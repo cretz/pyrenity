@@ -253,6 +253,12 @@ impl App {
                 "light-all" => self.light_all(),
                 _ => self.start_build(),
             },
+            "lay" => {
+                self.tending.lay =
+                    crate::tend::Lay::from_name(w(1)).ok_or_else(|| format!("no lay {}", w(1)))?;
+                self.tending.group.clear();
+                self.tending.stale = true;
+            }
             "lean" => {
                 self.tending.lean = w(1) != "off";
                 self.tending.stale = true;

@@ -55,6 +55,8 @@ pub mod mat {
     pub const DRIFT: f32 = 22.0;
     /// Big dressed stone blocks, for a castle.
     pub const ASHLAR: f32 = 23.0;
+    /// A firefly's glow: uv.x how bright.
+    pub const FIREFLY: f32 = 24.0;
 }
 
 #[derive(Default)]
@@ -262,6 +264,16 @@ impl Mesh {
     }
 
     /// A ball of plain color: `hue` 0 to 1, `value` its brightness (over 1: grey).
+    /// A small glowing ball (a firefly), `bright` 0 to 1.
+    pub fn glow_sphere(&mut self, c: Vec3, r: f32, bright: f32) {
+        let start = self.verts.len();
+        self.tinted_sphere(c, r, 0.0, 0.0);
+        for v in &mut self.verts[start..] {
+            v.uv = [bright, 0.0];
+            v.mat = mat::FIREFLY;
+        }
+    }
+
     pub fn tinted_sphere(&mut self, c: Vec3, r: f32, hue: f32, value: f32) {
         self.blob(c, Vec3::splat(r), glam::Quat::IDENTITY, 0.0, 0, hue, value);
     }

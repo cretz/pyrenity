@@ -18,7 +18,7 @@ run("cargo", ["build", "--profile", profile, "--target", "wasm32-unknown-unknown
 });
 
 const lock = readFileSync(join(projects, "Cargo.lock"), "utf8");
-const version = lock.match(/name = "wasm-bindgen"\nversion = "([^"]+)"/)[1];
+const version = lock.match(/name = "wasm-bindgen"\r?\nversion = "([^"]+)"/)[1];
 const toolRoot = join(projects, "target", "tools");
 const exe = process.platform === "win32" ? "wasm-bindgen.exe" : "wasm-bindgen";
 let bindgen = "wasm-bindgen";
