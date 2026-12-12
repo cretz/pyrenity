@@ -175,6 +175,10 @@ pub const PICTURE_SIZE: u32 = 512;
 /// Room for previews of things being placed.
 const GHOST_VERTS: usize = 8192;
 const GHOST_INDICES: usize = 24576;
+/// Room for the small things in the fire and around it: tinder, and fireflies by the
+/// campfire.
+const PROPS_VERTS: usize = 32768;
+const PROPS_INDICES: usize = 98304;
 
 /// Everything a frame needs to know.
 pub struct FrameInput<'a> {
@@ -484,13 +488,13 @@ impl Renderer {
         let props_vb = gpu::buffer(
             d,
             "props vb",
-            (GHOST_VERTS * size_of::<meshgen::Vertex>()) as u64,
+            (PROPS_VERTS * size_of::<meshgen::Vertex>()) as u64,
             wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         );
         let props_ib = gpu::buffer(
             d,
             "props ib",
-            (GHOST_INDICES * 4) as u64,
+            (PROPS_INDICES * 4) as u64,
             wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
         );
         let ghost_mesh_vb = gpu::buffer(
@@ -1268,8 +1272,8 @@ impl Renderer {
         self.props_count = 0;
         if let Some(m) = f.props
             && !m.indices.is_empty()
-            && m.verts.len() <= GHOST_VERTS
-            && m.indices.len() <= GHOST_INDICES
+            && m.verts.len() <= PROPS_VERTS
+            && m.indices.len() <= PROPS_INDICES
         {
             self.queue
                 .write_buffer(&self.props_vb, 0, bytemuck::cast_slice(&m.verts));

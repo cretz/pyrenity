@@ -258,6 +258,7 @@ impl App {
                     crate::tend::Lay::from_name(w(1)).ok_or_else(|| format!("no lay {}", w(1)))?;
                 self.tending.group.clear();
                 self.tending.stale = true;
+                self.update_ghosts(0.0);
             }
             "lean" => {
                 self.tending.lean = w(1) != "off";
