@@ -2,7 +2,7 @@
 //! looks and feels, starting from real ones where they help.
 
 /// A kind of wood. New kinds only ever go at the end: saves keep their index.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Wood {
     Oak,
     Pine,

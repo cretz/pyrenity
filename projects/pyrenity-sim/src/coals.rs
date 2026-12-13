@@ -15,7 +15,7 @@ const ASH_DENSITY: f32 = 180.0;
 const CHAR_HEAT: f32 = 30.0e6;
 const SIGMA: f32 = 5.67e-8;
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Pile {
     /// Coal, kg.
     pub coal: f32,
@@ -27,7 +27,7 @@ pub struct Pile {
     pub glow: f32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Coals {
     pub piles: Vec<Pile>,
 }

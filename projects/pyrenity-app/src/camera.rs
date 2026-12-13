@@ -102,7 +102,7 @@ impl Camera {
 /// A camera people steer: it circles a point, nearer or farther, and the point itself can
 /// be moved. It can go right up to the fire, or into the firebox to look from the back,
 /// but never into a wall.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Rig {
     pub target: Vec3,
     /// Around the target, radians: 0 is from the room, looking at the fire.

@@ -11,7 +11,7 @@ use crate::sheet::{Sheet, SheetKind};
 use crate::tinder::{Tinder, TinderKind};
 use crate::wood::Wood;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Command {
     /// Clears the fireplace.
     Clear,
@@ -111,6 +111,10 @@ pub enum Command {
     TimeScale {
         scale: f32,
     },
+    /// Sunrise, day, dusk or night, outdoors.
+    TimeOfDay {
+        at: crate::site::TimeOfDay,
+    },
     /// Tosses a pinch of colorful salt onto the flames from above `at`.
     Sprinkle {
         salt: crate::treats::Salt,
@@ -156,7 +160,9 @@ impl World {
                 let rng = self.rng.clone();
                 let draft = self.air.draft;
                 let site = self.site;
+                let (steps, pending) = self.clock();
                 *self = World::at_site(0, site);
+                self.set_clock(steps, pending);
                 self.rng = rng;
                 self.settings = settings;
                 self.air.draft = draft;
@@ -164,7 +170,9 @@ impl World {
             Command::SetSite { site } => {
                 let settings = self.settings.clone();
                 let rng = self.rng.clone();
+                let (steps, pending) = self.clock();
                 *self = World::at_site(0, *site);
+                self.set_clock(steps, pending);
                 self.rng = rng;
                 self.settings = settings;
             }
@@ -348,6 +356,7 @@ impl World {
             },
             Command::MarshmallowOut => self.marshmallow = None,
             Command::TimeScale { scale } => self.settings.time_scale = scale.clamp(0.0, 600.0),
+            Command::TimeOfDay { at } => self.settings.time_of_day = *at,
             Command::AutoTend { on } => self.settings.auto_tend = *on,
             Command::Revive => self.revive(),
             Command::Pause { on } => {

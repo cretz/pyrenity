@@ -1,6 +1,6 @@
 //! A small deterministic random source, the same on every platform.
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Rng(u64);
 
 impl Rng {

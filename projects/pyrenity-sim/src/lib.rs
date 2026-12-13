@@ -37,7 +37,7 @@ pub const BURN_TICK: f32 = 0.1;
 const MAX_STEP: f32 = 1.0;
 
 /// Settings that change how the fire runs.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Settings {
     /// Sim seconds per real second for burning. Motion always runs in real time.
     pub time_scale: f32,
@@ -47,6 +47,8 @@ pub struct Settings {
     pub treats_real_time: bool,
     /// Nothing burns (while a fire is being built): things still move and settle.
     pub paused: bool,
+    /// When it is, outdoors.
+    pub time_of_day: site::TimeOfDay,
 }
 
 impl Default for Settings {
@@ -56,12 +58,14 @@ impl Default for Settings {
             auto_tend: false,
             treats_real_time: true,
             paused: false,
+            time_of_day: site::TimeOfDay::Night,
         }
     }
 }
 
-/// The whole fire. Cloning it is a full snapshot (undo keeps these).
-#[derive(Clone)]
+/// The whole fire. Cloning it is a full snapshot (undo keeps these), and so is
+/// `snapshot_bytes`, exactly, for sending to another device.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct World {
     /// Where the fire is: the fireplace, or a campfire.
     pub site: site::Site,
@@ -77,12 +81,14 @@ pub struct World {
     /// Photos and notes in the fire.
     pub sheets: Vec<Sheet>,
     /// Ash flakes that broke off paper since the host last took them.
+    #[serde(skip)]
     pub flakes: Vec<Vec3>,
     /// Colorful salt in the flames.
     pub salted: Option<treats::Salted>,
     /// A marshmallow being toasted.
     pub marshmallow: Option<treats::Marshmallow>,
-    /// Logs as solid bodies.
+    /// Logs as solid bodies. Not kept in a snapshot: rebuilt from the logs.
+    #[serde(skip)]
     pub physics: physics::Physics,
     /// Things being done that take a moment (poking, rolling, carrying).
     pub actions: Vec<action::Action>,
@@ -91,14 +97,20 @@ pub struct World {
     /// The top of the fire bed, for paper to rest on.
     pub support: sheet::Support,
     support_age: u32,
+    /// The top of the fire bed as it is now, for working out where things being placed
+    /// would go. Kept apart from `support`, so looking never changes the fire.
+    #[serde(skip)]
+    pub place: sheet::Support,
     pub coals: Coals,
     pub air: Air,
     pub pilots: Vec<Pilot>,
     pub rng: Rng,
     pub settings: Settings,
     /// Things that happened since the host last took them.
+    #[serde(skip)]
     pub events: Vec<Event>,
     /// Smoke from the last tick: (where, kg per second).
+    #[serde(skip)]
     pub smoke: Vec<(Vec3, f32)>,
     next_id: u32,
     /// Which cells of each log touch another log, and steps since worked out.
@@ -106,14 +118,16 @@ pub struct World {
     contact_age: u32,
     /// When the auto-tender last looked, sim seconds.
     tended_at: f64,
-    /// Real time not yet ticked.
+    /// Motion steps so far. Every `STEPS_PER_TICK`th one is also a burn tick.
+    pub steps: u64,
+    /// Real time not yet stepped.
     pending: f32,
-    /// Real time not yet moved (paper and, later, logs move at a steady rate).
-    pending_motion: f32,
 }
 
 /// Real seconds per motion step.
 pub const MOTION_STEP: f32 = 1.0 / 60.0;
+/// Motion steps to a burn tick (BURN_TICK real seconds).
+pub const STEPS_PER_TICK: u64 = 6;
 
 impl World {
     pub fn new(seed: u64) -> World {
@@ -133,6 +147,7 @@ impl World {
             tool: None,
             support: sheet::Support::default(),
             support_age: u32::MAX,
+            place: sheet::Support::default(),
             coals: Coals::default(),
             air: Air::default(),
             pilots: Vec::new(),
@@ -144,8 +159,8 @@ impl World {
             tended_at: 0.0,
             contacts: Vec::new(),
             contact_age: 0,
+            steps: 0,
             pending: 0.0,
-            pending_motion: 0.0,
         }
     }
 
@@ -163,6 +178,7 @@ impl World {
         self.physics = physics::Physics::for_site(site);
         self.support.site = site;
         self.support_age = u32::MAX;
+        self.place.site = site;
     }
 
     pub fn next_id(&self) -> u32 {
@@ -181,19 +197,64 @@ impl World {
 
     /// Advances by `real_dt` real seconds. Returns how many burn ticks ran.
     pub fn advance(&mut self, real_dt: f32) -> u32 {
-        self.pending_motion += real_dt.min(0.25);
-        while self.pending_motion >= MOTION_STEP {
-            self.pending_motion -= MOTION_STEP;
-            self.step_motion(MOTION_STEP);
-        }
-        self.pending += real_dt.min(0.5);
+        self.pending += real_dt.min(0.25);
         let mut n = 0;
-        while self.pending >= BURN_TICK {
-            self.pending -= BURN_TICK;
-            self.tick();
-            n += 1;
+        while self.pending >= MOTION_STEP {
+            self.pending -= MOTION_STEP;
+            if self.step() {
+                n += 1;
+            }
         }
         n
+    }
+
+    /// One fixed step: things move by MOTION_STEP, and every STEPS_PER_TICK steps the
+    /// fire burns a tick. Returns whether it burned. Two fires given the same commands at
+    /// the same steps stay the same, step for step (a shared fire relies on it).
+    pub fn step(&mut self) -> bool {
+        self.step_motion(MOTION_STEP);
+        self.steps += 1;
+        if self.steps.is_multiple_of(STEPS_PER_TICK) {
+            self.tick();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The step count and real time not yet stepped: the clock a shared fire keeps
+    /// time by. It runs on when the fire is cleared or an earlier one comes back.
+    pub fn clock(&self) -> (u64, f32) {
+        (self.steps, self.pending)
+    }
+
+    pub fn set_clock(&mut self, steps: u64, pending: f32) {
+        self.steps = steps;
+        self.pending = pending;
+    }
+
+    /// The whole fire as bytes, exactly (all but the physics, which is rebuilt from the
+    /// logs, and what the host takes each frame: events, flakes, smoke).
+    pub fn snapshot_bytes(&self) -> Vec<u8> {
+        postcard::to_stdvec(self).expect("a world always serializes")
+    }
+
+    /// A fire from `snapshot_bytes`, with its physics to be rebuilt.
+    pub fn from_snapshot(bytes: &[u8]) -> Result<World, String> {
+        let mut w: World = postcard::from_bytes(bytes).map_err(|e| e.to_string())?;
+        w.reset_physics();
+        w.rebuild_support();
+        Ok(w)
+    }
+
+    /// Drops the physics, to be rebuilt from the logs as they lie (as a snapshot does).
+    pub fn reset_physics(&mut self) {
+        self.physics = physics::Physics::for_site(self.site);
+    }
+
+    /// A fingerprint of the whole fire, to check two devices agree.
+    pub fn state_hash(&self) -> u64 {
+        fnv1a(&self.snapshot_bytes())
     }
 
     /// Moves what moves by `dt` real seconds.
@@ -448,15 +509,15 @@ impl World {
         });
     }
 
-    /// Rebuilds the shape of the fire bed now (for picking where things go).
+    /// Rebuilds `place`, the shape of the fire bed now, for picking where things go.
     pub fn rebuild_support(&mut self) {
         let coals = &self.coals;
         let coal_top = |x: f32, z: f32| {
             let (cx, _, cz) = air::cell_of(Vec3::new(x, 0.0, z));
             coals.height(cx, cz)
         };
-        self.support.rebuild(&self.logs, coal_top);
-        self.support_age = 0;
+        self.place.site = self.site;
+        self.place.rebuild(&self.logs, coal_top);
     }
 
     /// Lets the logs settle where they lie, without burning (after building a fire).
@@ -506,4 +567,14 @@ impl World {
             self.coals.total_ash(),
         )
     }
+}
+
+/// FNV-1a, 64 bit: a quick fingerprint of some bytes.
+pub fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
 }

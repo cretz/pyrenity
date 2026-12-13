@@ -242,6 +242,15 @@ fn icon(id: u32, p: vec2<f32>) -> f32 {
             let dot = sd_circle(p - vec2<f32>(0.0, 0.62), 0.12);
             return min(min(hook, stem), dot);
         }
+        // Share: three dots, joined.
+        case 24u: {
+            let a = vec2<f32>(-0.5, 0.0);
+            let b = vec2<f32>(0.45, -0.52);
+            let c = vec2<f32>(0.45, 0.52);
+            let dots = min(min(sd_circle(p - a, 0.22), sd_circle(p - b, 0.22)), sd_circle(p - c, 0.22));
+            let lines = min(sd_segment(p, a, b), sd_segment(p, a, c)) - 0.07;
+            return min(dots, lines);
+        }
         // Check mark.
         default: {
             let a = sd_segment(p, vec2<f32>(-0.55, 0.0), vec2<f32>(-0.15, 0.45));

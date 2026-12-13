@@ -17,7 +17,7 @@ pub const PY: usize = 10;
 pub const BX: usize = 48;
 pub const BY: usize = 36;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SheetKind {
     /// A photo, picture side up. `image` names which uploaded picture it shows.
     Photo { image: u32 },
@@ -26,7 +26,7 @@ pub enum SheetKind {
 }
 
 /// Burn state of one patch of paper.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Patch {
     /// Temperature, degrees C.
     pub t: f32,
@@ -42,7 +42,7 @@ pub struct Patch {
     pub gone: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Sheet {
     pub id: u32,
     pub kind: SheetKind,
@@ -411,7 +411,7 @@ impl Sheet {
 
 /// The top surface of everything in the firebox, as heights on a grid: what paper (and
 /// things set down) rests on. No overhangs, so nothing slips under the logs.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Support {
     pub h: Vec<f32>,
     pub site: crate::site::Site,

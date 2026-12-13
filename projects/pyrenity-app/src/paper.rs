@@ -1,5 +1,6 @@
 //! Photos and notes: the pictures on them, and the sheets the renderer draws.
-//! Pictures stay on this device. Nothing here is ever sent anywhere.
+//! Pictures stay on this device. Only a shared fire sends them on, to the devices sharing
+//! it (see `share`).
 
 use std::collections::HashMap;
 
@@ -9,7 +10,7 @@ use pyrenity_sim::sheet::{BX, BY, Sheet, SheetKind};
 use crate::render::{PICTURE_LAYERS, PICTURE_SIZE, SHEET_X, SHEET_Y, SheetVertex};
 
 /// An RGBA picture.
-#[derive(Clone)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Picture {
     pub w: u32,
     pub h: u32,
@@ -197,6 +198,11 @@ impl Paper {
         self.next_picture += 1;
         self.pictures.insert(self.next_picture, p.fitted());
         self.next_picture
+    }
+
+    /// Puts in a picture under a set id (one shared from another device).
+    pub fn insert_picture(&mut self, id: u32, p: Picture) {
+        self.pictures.insert(id, p.fitted());
     }
 
     /// Gives every sheet in the world a layer, freeing those of sheets that are gone.

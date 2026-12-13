@@ -21,7 +21,7 @@ const RX: usize = NX / 2;
 const RY: usize = NY / 2;
 const RZ: usize = NZ / 2;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Air {
     /// Heat let into the air this tick by flames, watts per cell.
     pub heat_in: Vec<f32>,

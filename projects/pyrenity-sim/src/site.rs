@@ -7,7 +7,7 @@ use glam::Vec3;
 use crate::hearth::*;
 
 /// A place for a fire. New ones only go at the end.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Site {
     /// The brick fireplace, with its iron grate.
     #[default]
@@ -18,6 +18,60 @@ pub enum Site {
     Beach,
     /// A castle hall's great stone fireplace: room for big logs.
     Castle,
+}
+
+/// When it is, outdoors. Indoors it is always evening by the fire. New ones only go at
+/// the end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum TimeOfDay {
+    Sunrise,
+    Day,
+    Dusk,
+    #[default]
+    Night,
+}
+
+impl TimeOfDay {
+    pub const ALL: [TimeOfDay; 4] = [
+        TimeOfDay::Sunrise,
+        TimeOfDay::Day,
+        TimeOfDay::Dusk,
+        TimeOfDay::Night,
+    ];
+
+    /// Saved: never changes for a time.
+    pub fn index(self) -> u32 {
+        match self {
+            TimeOfDay::Sunrise => 0,
+            TimeOfDay::Day => 1,
+            TimeOfDay::Dusk => 2,
+            TimeOfDay::Night => 3,
+        }
+    }
+
+    pub fn from_index(i: u32) -> Option<TimeOfDay> {
+        TimeOfDay::ALL.into_iter().find(|t| t.index() == i)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TimeOfDay::Sunrise => "Sunrise",
+            TimeOfDay::Day => "Daytime",
+            TimeOfDay::Dusk => "Dusk",
+            TimeOfDay::Night => "Night",
+        }
+    }
+
+    /// By name, as typed in a script.
+    pub fn parse(s: &str) -> Option<TimeOfDay> {
+        match s {
+            "sunrise" | "dawn" => Some(TimeOfDay::Sunrise),
+            "day" | "daytime" | "noon" => Some(TimeOfDay::Day),
+            "dusk" | "sunset" => Some(TimeOfDay::Dusk),
+            "night" => Some(TimeOfDay::Night),
+            _ => None,
+        }
+    }
 }
 
 /// Middle of the fire bed, on the floor.

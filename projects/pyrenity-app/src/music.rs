@@ -30,7 +30,7 @@ impl Noise {
 }
 
 /// A musical mood. New ones only go at the end.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Mood {
     Off,
     Piano,
@@ -250,6 +250,11 @@ const PROGRESSION: [[i32; 4]; 4] = [
     [7, 11, 14, 17],
 ];
 
+/// Which moods play, and each one's loudness and pace: shared with everyone at a shared
+/// fire. How loud the music is overall stays each device's own.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Mix(pub Vec<(Mood, bool, f32, f32)>);
+
 pub struct Music {
     rate: f32,
     noise: Noise,
@@ -372,6 +377,29 @@ impl Music {
                 v.hold = v.hold.min(v.age);
                 v.release = v.release.min((rate * 1.5) as u32);
             }
+        }
+    }
+
+    /// The moods playing, with each one's loudness and pace.
+    pub fn mix(&self) -> Mix {
+        Mix(self
+            .layers
+            .iter()
+            .map(|l| (l.mood, l.on, l.volume, l.pace))
+            .collect())
+    }
+
+    /// Plays this mix: moods turned on or off fade in and out as when tapped.
+    pub fn set_mix(&mut self, mix: &Mix) {
+        for &(mood, on, volume, pace) in &mix.0 {
+            let Some(k) = self.layers.iter().position(|l| l.mood == mood) else {
+                continue;
+            };
+            if self.layers[k].on != on {
+                self.toggle(mood);
+            }
+            self.layers[k].volume = volume.clamp(0.0, 1.0);
+            self.layers[k].pace = pace.clamp(0.5, 1.5);
         }
     }
 

@@ -10,8 +10,13 @@ publish.workspace = true
 bytemuck = { workspace = true }
 fontdue = "0.9"
 glam = { workspace = true }
+postcard = { workspace = true }
 pyrenity-sim = { workspace = true }
+serde = { workspace = true }
 wgpu = { workspace = true }
+
+[dev-dependencies]
+pollster = "1"
 
 [lints]
 workspace = true

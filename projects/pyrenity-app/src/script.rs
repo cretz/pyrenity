@@ -4,6 +4,7 @@
 //!   build LAYOUT WOOD [warm SECS]   clear   light [X Y Z]   skip SECS   wait SECS
 //!   scale X   damper X   bellows X Y Z DX DY DZ POWER | bellows off   quality N
 //!   exposure X   camera EX EY EZ TX TY TZ [FOV]   camera rug   undo   status
+//!   time sunrise|day|dusk|night   (outdoors)
 //!   add-log WOOD SHAPE R LEN X Y Z [YAW] [PITCH]   remove ID   settle SECS
 //!   expect-power MIN [MAX]   (fails the script when the fire's power is outside)
 //!   do ACTION   (poke, roll, move, take-out, log, kindling, tinder, match, bellows, salt,
@@ -140,6 +141,10 @@ impl App {
             "settle" => self.settle_flames(num(words, 1)?),
             "scale" => self.apply(&Command::TimeScale {
                 scale: num(words, 1)?,
+            })?,
+            "time" => self.apply(&Command::TimeOfDay {
+                at: pyrenity_sim::site::TimeOfDay::parse(w(1))
+                    .ok_or("time of day: sunrise, day, dusk or night")?,
             })?,
             "damper" => self.apply(&Command::Damper {
                 open: num(words, 1)?,

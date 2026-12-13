@@ -2,7 +2,7 @@
 //! the work. The physics world is rebuilt from the logs whenever it is missing (after an
 //! undo, say), so snapshots only need the logs' poses.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use glam::{Quat, Vec3};
 use rapier3d::prelude::*;
@@ -40,7 +40,9 @@ struct Body {
 #[derive(Default)]
 pub struct Physics {
     world: Option<PhysicsWorld>,
-    bodies: HashMap<u32, Body>,
+    /// By log id, in order: bodies are made and dropped in the same order on every
+    /// device, so a shared fire moves the same everywhere.
+    bodies: BTreeMap<u32, Body>,
     tool: Option<RigidBodyHandle>,
     site: crate::site::Site,
     /// Unseen props holding things up while a fire is built (where a teepee's sticks

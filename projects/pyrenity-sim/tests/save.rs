@@ -16,11 +16,19 @@ fn save_and_load_round_trip() {
     })
     .unwrap();
     w.apply(&Command::TimeScale { scale: 10.0 }).unwrap();
+    w.apply(&Command::TimeOfDay {
+        at: pyrenity_sim::site::TimeOfDay::Dusk,
+    })
+    .unwrap();
     let text = to_base64(&w.save_bytes());
     println!("save is {} chars", text.len());
     let back = World::load_bytes(&from_base64(&text).unwrap()).unwrap();
     assert_eq!(back.logs.len(), w.logs.len());
     assert_eq!(back.settings.time_scale, 10.0);
+    assert_eq!(
+        back.settings.time_of_day,
+        pyrenity_sim::site::TimeOfDay::Dusk
+    );
     let mass = |w: &World| w.logs.iter().map(|l| l.mass()).sum::<f32>();
     assert!(
         (mass(&back) - mass(&w)).abs() < 0.05,

@@ -6,7 +6,7 @@ use crate::air::Air;
 use crate::burn::{Event, Pilot};
 
 /// A kind of tinder. New kinds only go at the end.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TinderKind {
     /// A crumpled sheet of newspaper.
     Paper,
@@ -102,7 +102,7 @@ impl TinderKind {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Tinder {
     pub id: u32,
     pub kind: TinderKind,

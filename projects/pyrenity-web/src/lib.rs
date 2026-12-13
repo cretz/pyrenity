@@ -147,6 +147,7 @@ mod web {
                     pyrenity_app::menus::HostRequest::WriteNote => "note".to_string(),
                     pyrenity_app::menus::HostRequest::FullScreen => "fullscreen".to_string(),
                     pyrenity_app::menus::HostRequest::Open(url) => format!("open {url}"),
+                    pyrenity_app::menus::HostRequest::Share => "share".to_string(),
                 })
                 .collect::<Vec<_>>()
                 .join("\n")
@@ -184,6 +185,86 @@ mod web {
             if let Ok(mut s) = self.app.synth.lock() {
                 s.set_rate(rate);
                 s.fill(out);
+            }
+        }
+
+        /// Moves time on without drawing (a page out of sight still hosting a shared
+        /// fire, so guests are not left waiting).
+        pub fn tick(&mut self, dt: f32) {
+            self.app.advance(dt);
+        }
+
+        /// The page can share the fire: shows the share button.
+        pub fn set_can_share(&mut self, on: bool) {
+            self.app.menus.can_share = on;
+        }
+
+        /// Starts sharing this fire, as its host.
+        pub fn share_host(&mut self) {
+            self.app.share_host();
+        }
+
+        /// Starts joining a shared fire. Call `share_hello` once the host is reached.
+        pub fn share_guest(&mut self) {
+            self.app.share_guest();
+        }
+
+        pub fn share_hello(&mut self) {
+            self.app.share_hello();
+        }
+
+        /// Stops sharing. The fire here stays as it is.
+        pub fn share_stop(&mut self) {
+            self.app.share_stop();
+        }
+
+        /// A message from peer `from` (numbered by the page, a guest's host being 0).
+        pub fn share_receive(&mut self, from: u32, bytes: &[u8]) {
+            self.app.share_receive(from, bytes);
+        }
+
+        /// What to send: each message as a u32 target (0xFFFFFFFF everyone, 0xFFFFFFFE the
+        /// host, a peer number with the top bit set everyone but that peer, else a peer
+        /// number), a u32 length, then its bytes, little endian.
+        pub fn share_outbox(&mut self) -> Vec<u8> {
+            use pyrenity_app::share::To;
+            const OTHERS: u32 = 0x8000_0000;
+            let mut out = Vec::new();
+            for (to, bytes) in self.app.share_take_outbox() {
+                let t = match to {
+                    To::Everyone => u32::MAX,
+                    To::Host => u32::MAX - 1,
+                    To::Peer(p) => p,
+                    To::Others(p) => OTHERS | p,
+                };
+                out.extend_from_slice(&t.to_le_bytes());
+                out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+                out.extend_from_slice(&bytes);
+            }
+            out
+        }
+
+        /// Things to tell the person, one per line.
+        pub fn share_notes(&mut self) -> String {
+            self.app.share_take_notes().join(
+                "
+",
+            )
+        }
+
+        /// Where sharing is up to, as JSON: {"role", "joined", "step", "matched", "apart"},
+        /// or {"role": "none"}.
+        pub fn share_status(&self) -> String {
+            match &self.app.share {
+                None => r#"{"role":"none"}"#.into(),
+                Some(s) => format!(
+                    r#"{{"role":"{}","joined":{},"step":{},"matched":{},"apart":{}}}"#,
+                    if s.host { "host" } else { "guest" },
+                    s.joined,
+                    self.app.world.steps,
+                    s.matched,
+                    s.apart_count
+                ),
             }
         }
 

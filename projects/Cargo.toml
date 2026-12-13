@@ -11,7 +11,9 @@ publish = false
 
 [workspace.dependencies]
 bytemuck = { version = "1.25", features = ["derive"] }
-glam = "0.34"
+glam = { version = "0.34", features = ["serde"] }
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+serde = { version = "1", features = ["derive"] }
 # No gles: WebGPU in the browser and native backends only.
 wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "wgsl", "webgpu", "dx12", "metal", "vulkan"] }
 pyrenity-app = { path = "pyrenity-app" }

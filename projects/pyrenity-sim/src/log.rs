@@ -10,7 +10,7 @@ use crate::rng::hash01;
 use crate::wood::Wood;
 
 /// A cross section.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Shape {
     /// A whole round of a trunk or branch.
     Round,
@@ -61,7 +61,7 @@ impl Shape {
 }
 
 /// Per-log variety in the outline: a lumpy, slightly tapered, slightly bent trunk.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Form {
     /// Radius wobble: amplitude and phase of the 2nd and 3rd harmonics around.
     pub lumps: [f32; 4],
@@ -136,7 +136,7 @@ pub fn outline(shape: Shape, form: &Form, u: f32) -> (Vec2, Vec2, bool) {
 }
 
 /// Burn state of one patch of a log's surface.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Cell {
     /// Surface temperature, degrees C.
     pub t: f32,
@@ -159,7 +159,7 @@ pub struct Cell {
 }
 
 /// One piece of wood.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Log {
     pub id: u32,
     pub wood: Wood,

@@ -219,6 +219,8 @@ fn answer_requests(app: &mut App) -> bool {
             }
             pyrenity_app::menus::HostRequest::FullScreen => full = true,
             pyrenity_app::menus::HostRequest::Open(url) => open_url(&url),
+            // Sharing is only in the web page.
+            pyrenity_app::menus::HostRequest::Share => {}
         }
     }
     full
