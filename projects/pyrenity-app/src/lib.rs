@@ -142,6 +142,14 @@ pub struct App {
     last_dt: f32,
     /// Sharing this fire with other devices, if it is.
     pub share: Option<share::Share>,
+    /// This device's own fire while at someone else's, to come back to.
+    kept: Option<Box<Kept>>,
+}
+
+/// A fire put aside: the world and its pictures.
+pub(crate) struct Kept {
+    pub world: World,
+    pub pictures: std::collections::HashMap<u32, paper::Picture>,
 }
 
 /// How many undo snapshots to keep.
@@ -201,6 +209,7 @@ impl App {
             undo: Vec::new(),
             last_dt: 1.0 / 60.0,
             share: None,
+            kept: None,
         };
         app.refresh();
         app
@@ -837,6 +846,37 @@ impl App {
         self.refresh();
         self.settle_flames(1.5);
         Ok(())
+    }
+
+    /// After leaving someone's fire: this device's own comes back, exactly as it was, and
+    /// burns on for the `away` seconds since. False if there is none kept here (the page
+    /// reloaded while away, say).
+    pub fn restore_own(&mut self, away: f32) -> bool {
+        let Some(kept) = self.kept.take() else {
+            return false;
+        };
+        let mut world = kept.world;
+        let catch_up = (away.max(0.0) * world.settings.time_scale).min(6.0 * 3600.0);
+        if catch_up > 1.0 {
+            world.fast_forward(catch_up);
+        }
+        world.settle(2.0);
+        self.world = world;
+        self.paper.restore(kept.pictures);
+        self.build_from = None;
+        self.light_from = None;
+        self.tending.building = false;
+        self.tending.lighting = false;
+        self.sky = render::Sky::at(self.world.settings.time_of_day);
+        self.undo.clear();
+        self.build_undo = 0;
+        self.end_action();
+        self.rig = None;
+        self.follow = None;
+        self.watch = None;
+        self.refresh();
+        self.settle_flames(1.5);
+        true
     }
 
     /// What someone first sees: a cozy oak fire, already burning nicely.

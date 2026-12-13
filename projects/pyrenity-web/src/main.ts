@@ -125,6 +125,7 @@ async function main() {
   if (!(saved && web.load_text(saved, away))) web.command("start");
   // At someone else's shared fire, this device's own fire is kept as it was.
   let guest = false;
+  let joinedAt = 0;
   const keepFire = () => {
     if (guest) return;
     try {
@@ -156,9 +157,12 @@ async function main() {
     beforeJoin: () => {
       keepFire();
       guest = true;
+      joinedAt = Date.now();
     },
     afterLeave: () => {
       guest = false;
+      // Kept exactly here, or (after a reload while away) as last saved.
+      if (joinedAt > 0 && web.restore_own((Date.now() - joinedAt) / 1000)) return;
       const mine = store?.getItem(FIRE_KEY);
       const at = Number(store?.getItem(FIRE_AT_KEY) ?? 0);
       const gone = at > 0 ? (Date.now() - at) / 1000 : 0;

@@ -135,6 +135,10 @@ button.primary {
 
 #share-dialog {
   width: min(400px, 86vw);
+  /* A phone on its side: everything stays reachable. */
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  box-sizing: border-box;
 }
 
 #share-dialog .row {
@@ -148,7 +152,7 @@ button.primary {
 }
 
 #share-qr svg {
-  width: min(220px, 60vw);
+  width: min(220px, 60vw, 45dvh);
   height: auto;
   border-radius: 10px;
 }

@@ -155,6 +155,20 @@ fn a_shared_fire_stays_in_step() {
                 }
                 apps[2].mix_changed();
             }
+            // Two guests change it at once: all must still end the same.
+            960 => {
+                for (i, vol) in [(1, 0.7), (2, 0.5)] {
+                    if let Ok(mut m) = apps[i].synth.lock() {
+                        m.music.layers[0].volume = vol;
+                    }
+                    apps[i].mix_changed();
+                }
+            }
+            // And steer at once.
+            1010 => {
+                apps[1].gesture(0.6, -15.0, 5.0);
+                apps[2].gesture(1.1, 25.0, 0.0);
+            }
             _ => {}
         }
         for a in apps.iter_mut() {
@@ -197,18 +211,11 @@ fn a_shared_fire_stays_in_step() {
     assert_eq!(mix(&apps[1]), mix(&apps[2]));
     let holiday = mix(&apps[0]).is_some_and(|m| m.0.iter().any(|l| l.0 == Mood::Holiday && l.1));
     assert!(holiday, "the guest's music didn't reach the host");
-    // And the view.
-    let view = apps[1].rig.expect("the guest steered");
-    assert_eq!(
-        apps[0].rig,
-        Some(view),
-        "the host doesn't look the guest's way"
-    );
-    assert_eq!(
-        apps[2].rig,
-        Some(view),
-        "the other guest doesn't look the guest's way"
-    );
+    // And the view: steered by guests, at once, and everyone looks the same way.
+    let view = apps[0].rig.expect("the guests steered");
+    for (i, a) in apps.iter().enumerate().skip(1) {
+        assert_eq!(a.rig, Some(view), "guest {i} looks another way");
+    }
     let back = apps[1].share.as_ref().map_or(0, |s| s.matched);
     assert!(back > matched_late, "guest 1 never came back in step");
     // What each did happened everywhere: the birch log brought by a guest is in the

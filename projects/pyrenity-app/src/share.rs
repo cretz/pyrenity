@@ -27,7 +27,7 @@ use crate::music::Mix;
 use crate::paper::Picture;
 
 /// Changes when devices on different versions could not share a fire.
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 /// Steps ahead a change is set for, so it reaches everyone before it is due (150 ms).
 pub const LEAD: u64 = 9;
 /// Steps between fingerprints (two seconds).
@@ -90,11 +90,13 @@ enum Msg {
     Welcome(Box<Welcome>),
     /// A guest to the host: my fire is no longer the same as yours.
     Apart,
-    /// The music changed (not part of the fire, so not in step: the latest wins).
-    Mix(Mix),
+    /// The music changed (not part of the fire, so not in step: the host's latest wins).
+    /// `mine` is 0, or the number a guest gave its own change, when the host passes it
+    /// back to them (see `Echo`).
+    Mix { mix: Mix, mine: u32 },
     /// Someone steered the view (or let it go back to the rug): everyone looks the same
     /// way, so a phone can steer a TV. Not in step either.
-    View(Option<Rig>),
+    View { view: Option<Rig>, mine: u32 },
     /// The host to one: we can't share (another version).
     Refuse(String),
 }
@@ -108,6 +110,34 @@ struct Welcome {
     next_seq: u64,
     queue: Vec<(u64, u64, Op)>,
     mix: Mix,
+}
+
+/// A guest's own changes to something not in step (music, view), so that all end on the
+/// host's last. The host passes each change on to everyone, and back to whoever made it.
+/// Until a guest hears its own latest back, the host will put it after anything heard in
+/// the meantime, so that is skipped.
+#[derive(Default)]
+struct Echo {
+    sent: u32,
+    heard: u32,
+}
+
+impl Echo {
+    /// Numbers a change about to be sent.
+    fn next(&mut self) -> u32 {
+        self.sent += 1;
+        self.sent
+    }
+
+    /// Whether to take a change heard (`mine` as sent). Our own coming back is never
+    /// taken: it is already here, or something newer is.
+    fn take(&mut self, mine: u32) -> bool {
+        if mine != 0 {
+            self.heard = self.heard.max(mine);
+            return false;
+        }
+        self.heard >= self.sent
+    }
 }
 
 /// Where sharing is up to, on this device.
@@ -144,6 +174,8 @@ pub struct Share {
     /// The view was reset here: everyone's goes back too, even if it already looked so
     /// here (close in on paper, which each device does itself).
     pub(crate) view_reset: bool,
+    mix_echo: Echo,
+    view_echo: Echo,
 }
 
 impl Share {
@@ -169,6 +201,27 @@ impl Share {
             view: None,
             view_wait: 0.0,
             view_reset: false,
+            mix_echo: Echo::default(),
+            view_echo: Echo::default(),
+        }
+    }
+
+    /// Sends music or a view changed here: a guest to the host, numbered, the host to all.
+    fn send_mix(&mut self, mix: Mix) {
+        if self.host {
+            self.send(To::Everyone, &Msg::Mix { mix, mine: 0 });
+        } else if self.joined {
+            let mine = self.mix_echo.next();
+            self.send(To::Host, &Msg::Mix { mix, mine });
+        }
+    }
+
+    fn send_view(&mut self, view: Option<Rig>) {
+        if self.host {
+            self.send(To::Everyone, &Msg::View { view, mine: 0 });
+        } else {
+            let mine = self.view_echo.next();
+            self.send(To::Host, &Msg::View { view, mine });
         }
     }
 
@@ -220,12 +273,28 @@ impl Share {
 impl App {
     /// Starts sharing this fire, as its host. Anyone who joins sees and tends it too.
     pub fn share_host(&mut self) {
-        self.share = Some(Share::new(true));
+        let mut s = Share::new(true);
+        // Shared pictures are numbered by seq: start past any kept from before.
+        s.next_seq = self.paper.last_shared() as u64 + 1;
+        self.share = Some(s);
+        self.kept = None;
         self.menus.message = Some(("Your fire is shared.".into(), 3.0));
     }
 
     /// Starts joining someone's fire. Their fire comes once the host answers `share_hello`.
     pub fn share_guest(&mut self) {
+        // This device's own fire, exactly as it is, for when they leave (kept through
+        // rejoining after a lost link).
+        if self.kept.is_none() {
+            let world = match (&self.build_from, self.tending.building) {
+                (Some(before), true) => before.clone(),
+                _ => self.world.clone(),
+            };
+            self.kept = Some(Box::new(crate::Kept {
+                world,
+                pictures: self.paper.pictures.clone(),
+            }));
+        }
         self.end_action();
         self.tending.building = false;
         self.tending.lighting = false;
@@ -300,11 +369,7 @@ impl App {
         let Some(mix) = self.synth.lock().ok().map(|m| m.music.mix()) else {
             return;
         };
-        if s.host {
-            s.send(To::Everyone, &Msg::Mix(mix));
-        } else if s.joined {
-            s.send(To::Host, &Msg::Mix(mix));
-        }
+        s.send_mix(mix);
     }
 
     /// Each frame: if the view was steered here, everyone else looks that way too (at most
@@ -319,8 +384,7 @@ impl App {
             s.view_reset = false;
             s.view = None;
             s.view_wait = 0.05;
-            let to = if s.host { To::Everyone } else { To::Host };
-            s.send(to, &Msg::View(None));
+            s.send_view(None);
             return;
         }
         if self.follow.is_some()
@@ -334,8 +398,7 @@ impl App {
         }
         s.view = self.rig;
         s.view_wait = 0.05;
-        let to = if s.host { To::Everyone } else { To::Host };
-        s.send(to, &Msg::View(self.rig));
+        s.send_view(self.rig);
     }
 
     fn play_mix(&mut self, mix: &Mix) {
@@ -439,8 +502,13 @@ impl App {
                 }
             }
             Msg::Ask(op) if s.host => {
-                // Joining is the host's to decide.
-                if !matches!(op, Op::Join { .. }) {
+                // Joining is the host's to decide, and a picture must be whole.
+                let ok = match &op {
+                    Op::Join { .. } => false,
+                    Op::Sheet { picture, .. } => picture.valid(),
+                    _ => true,
+                };
+                if ok {
                     let _ = self.exec(op);
                 }
             }
@@ -471,15 +539,34 @@ impl App {
                     s.heard_at = s.clock;
                 }
             }
-            Msg::Mix(mix) => {
+            Msg::Mix { mix, mine } => {
                 if s.host {
-                    s.send(To::Others(from), &Msg::Mix(mix.clone()));
+                    // Everyone ends on the host's last: back to the guest too.
+                    s.send(
+                        To::Peer(from),
+                        &Msg::Mix {
+                            mix: mix.clone(),
+                            mine,
+                        },
+                    );
+                    s.send(
+                        To::Others(from),
+                        &Msg::Mix {
+                            mix: mix.clone(),
+                            mine: 0,
+                        },
+                    );
+                } else if !s.mix_echo.take(mine) {
+                    return;
                 }
                 self.play_mix(&mix);
             }
-            Msg::View(view) => {
+            Msg::View { view, mine } => {
                 if s.host {
-                    s.send(To::Others(from), &Msg::View(view));
+                    s.send(To::Peer(from), &Msg::View { view, mine });
+                    s.send(To::Others(from), &Msg::View { view, mine: 0 });
+                } else if !s.view_echo.take(mine) {
+                    return;
                 }
                 s.view = view;
                 self.rig = view;
@@ -526,6 +613,10 @@ impl App {
             s.reset_after = false;
             s.ours.clear();
             s.theirs.clear();
+            s.view = None;
+            // Anything of ours not heard back by now never will be.
+            s.mix_echo.heard = s.mix_echo.sent;
+            s.view_echo.heard = s.view_echo.sent;
         }
         self.refresh();
         self.settle_flames(1.0);
@@ -572,8 +663,14 @@ impl App {
             mix,
         };
         let msg = Msg::Welcome(Box::new(welcome));
+        // And the way everyone is looking.
+        let view = Msg::View {
+            view: s.view,
+            mine: 0,
+        };
         for p in peers {
             s.send(To::Peer(p), &msg);
+            s.send(To::Peer(p), &view);
         }
     }
 

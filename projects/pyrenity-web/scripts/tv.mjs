@@ -193,7 +193,7 @@ switch (what) {
   case "open": {
     const url = rest[0] ?? "https://pyrenity.tv";
     if (await running()) {
-      const r = await fetch(`${base}/json/new?${encodeURI(url)}`, {
+      const r = await fetch(`${base}/json/new?${encodeURIComponent(url)}`, {
         method: "PUT",
       });
       if (!r.ok) die(`couldn't open a tab (${r.status})`);

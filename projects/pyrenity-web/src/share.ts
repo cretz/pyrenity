@@ -173,7 +173,8 @@ export class Sharing {
   private giveUpIn(ms: number, why: string) {
     if (this.waitTimer) clearTimeout(this.waitTimer);
     this.waitTimer = setTimeout(() => {
-      if (this.role === "guest" && !this.hostPeer) {
+      // Until the fire has come (the host may have refused us), not just the host reached.
+      if (this.role === "guest" && !this.joined) {
         this.hooks.note(why);
         this.stop();
       }
@@ -278,8 +279,6 @@ export class Sharing {
       this.lastHeard = performance.now();
       this.numbers.set(peerId, 0);
       this.ids.set(0, peerId);
-      if (this.waitTimer) clearTimeout(this.waitTimer);
-      this.waitTimer = null;
       this.web.share_hello();
       this.hooks.changed();
     }

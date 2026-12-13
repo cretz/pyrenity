@@ -774,7 +774,8 @@ impl App {
             ),
             draft,
         ) {
-            self.world.air.draft = v;
+            // Through the shared path, so everyone's damper moves.
+            let _ = self.exec(crate::share::Op::Quiet(Command::Damper { open: v }));
         }
         match chosen {
             Some(TileAction::Do(a)) => {

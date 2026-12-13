@@ -218,6 +218,12 @@ mod web {
             self.app.share_stop();
         }
 
+        /// After leaving someone's fire: brings back this device's own, as it was when
+        /// joining and burned on for `away` seconds. False if none is kept here.
+        pub fn restore_own(&mut self, away: f32) -> bool {
+            self.app.restore_own(away)
+        }
+
         /// A message from peer `from` (numbered by the page, a guest's host being 0).
         pub fn share_receive(&mut self, from: u32, bytes: &[u8]) {
             self.app.share_receive(from, bytes);

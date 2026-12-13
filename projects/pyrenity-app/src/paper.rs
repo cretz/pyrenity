@@ -8,6 +8,7 @@ use glam::{Vec2, Vec3};
 use pyrenity_sim::sheet::{BX, BY, Sheet, SheetKind};
 
 use crate::render::{PICTURE_LAYERS, PICTURE_SIZE, SHEET_X, SHEET_Y, SheetVertex};
+use crate::share::SHARED_PICTURE;
 
 /// An RGBA picture.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -18,6 +19,16 @@ pub struct Picture {
 }
 
 impl Picture {
+    /// The largest side a picture from another device may have.
+    pub const MOST: u32 = 4096;
+
+    /// Sizes that make sense, with exactly the pixels they say.
+    pub fn valid(&self) -> bool {
+        (1..=Picture::MOST).contains(&self.w)
+            && (1..=Picture::MOST).contains(&self.h)
+            && self.rgba.len() as u64 == self.w as u64 * self.h as u64 * 4
+    }
+
     /// Shrunk to fit PICTURE_SIZE, keeping its shape.
     pub fn fitted(&self) -> Picture {
         let scale = (PICTURE_SIZE as f32 / self.w.max(self.h) as f32).min(1.0);
@@ -200,9 +211,37 @@ impl Paper {
         self.next_picture
     }
 
-    /// Puts in a picture under a set id (one shared from another device).
+    /// Puts in a picture under a set id (one shared from another device). One that isn't
+    /// whole is left out.
     pub fn insert_picture(&mut self, id: u32, p: Picture) {
+        if !p.valid() {
+            return;
+        }
+        if id & SHARED_PICTURE == 0 {
+            // Keep our own numbering clear of it.
+            self.next_picture = self.next_picture.max(id);
+        }
         self.pictures.insert(id, p.fitted());
+        // A sheet may show what was here before: upload them all again.
+        self.layers.clear();
+    }
+
+    /// Puts back a set of pictures (this device's own, after a shared fire).
+    pub fn restore(&mut self, pictures: HashMap<u32, Picture>) {
+        let most = pictures.keys().filter(|id| *id & SHARED_PICTURE == 0).max();
+        self.next_picture = self.next_picture.max(most.copied().unwrap_or(0));
+        self.pictures = pictures;
+        self.layers.clear();
+    }
+
+    /// The highest shared picture number here (without its shared bit), or 0.
+    pub fn last_shared(&self) -> u32 {
+        self.pictures
+            .keys()
+            .filter(|id| *id & SHARED_PICTURE != 0)
+            .map(|id| id & !SHARED_PICTURE)
+            .max()
+            .unwrap_or(0)
     }
 
     /// Gives every sheet in the world a layer, freeing those of sheets that are gone.
