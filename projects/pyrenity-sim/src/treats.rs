@@ -7,7 +7,7 @@ use crate::World;
 use crate::burn::Event;
 
 /// A salt that colors flames. New ones only go at the end.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Salt {
     /// Blue and green.
     Copper,
@@ -52,7 +52,7 @@ impl Salt {
 }
 
 /// Salt in the fire, fading as it burns off.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Salted {
     pub salt: Salt,
     /// 0 to 1.
@@ -73,7 +73,7 @@ impl Salted {
 }
 
 /// A marshmallow on a stick, held in front of the flames.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Marshmallow {
     /// Where the marshmallow is.
     pub at: Vec3,

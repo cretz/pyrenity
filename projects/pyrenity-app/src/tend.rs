@@ -307,7 +307,7 @@ fn keep_log_in(world: &World, p: Vec3, yaw: f32, half: f32, r: f32) -> Vec3 {
             world.site.clamp_xz(p, ex.max(ez) + 0.02)
         }
     };
-    let (h, _) = world.support.at(q.x, q.z);
+    let (h, _) = world.place.at(q.x, q.z);
     Vec3::new(q.x, h, q.z)
 }
 
@@ -353,7 +353,7 @@ pub fn pick_bed(world: &World, from: Vec3, dir: Vec3) -> Vec3 {
     while t < 8.0 {
         let p = from + dir * t;
         if world.site.inside(p, 0.06) {
-            let (h, _) = world.support.at(p.x, p.z);
+            let (h, _) = world.place.at(p.x, p.z);
             if p.y <= h {
                 return clamp_to_bed(world, p, 0.04);
             }
@@ -416,7 +416,7 @@ pub fn pick_reach(world: &World, from: Vec3, dir: Vec3) -> Vec3 {
 /// A spot kept inside the firebox, on top of what is there.
 fn clamp_to_bed(world: &World, p: Vec3, margin: f32) -> Vec3 {
     let q = world.site.clamp_xz(p, margin + 0.02);
-    let (h, _) = world.support.at(q.x, q.z);
+    let (h, _) = world.place.at(q.x, q.z);
     Vec3::new(q.x, h, q.z)
 }
 
@@ -649,7 +649,7 @@ impl App {
                 let at = Vec3::new(q.x.clamp(-0.36, 0.36), q.y.clamp(0.16, 0.6), z);
                 self.tending.spot = Some(at);
                 if self.world.marshmallow.is_some() {
-                    let _ = self.world.apply(&Command::Marshmallow { at });
+                    self.quiet(Command::Marshmallow { at });
                 }
             }
             Action::Match | Action::Poke => {
@@ -938,6 +938,49 @@ impl App {
         self.tending.shown_group = shown;
     }
 
+    /// A pinch of salt landing: a glittering burst where it lands, and a look in. Seen by
+    /// everyone at a shared fire.
+    pub(crate) fn salt_burst(&mut self, salt: Salt, at: Vec3) {
+        // A glittering pinch falls in, and colored sparks burst where it lands.
+        let (hue, _) = salt_color(salt);
+        let temp = 4000.0 + hue * 1000.0;
+        let mut sparks = Vec::new();
+        let mut rng = pyrenity_sim::rng::Rng::new((self.time * 1000.0) as u64);
+        for k in 0..40 {
+            let from = at + Vec3::new(rng.range(-0.01, 0.01), 0.28, rng.range(-0.01, 0.01));
+            sparks.push(crate::render::Spark {
+                pos: [
+                    from.x,
+                    from.y - k as f32 * 0.004,
+                    from.z,
+                    0.6 + 0.3 * rng.range(0.0, 1.0),
+                ],
+                vel: [
+                    rng.range(-0.03, 0.03),
+                    -0.45 - rng.range(0.0, 0.2),
+                    rng.range(-0.03, 0.03),
+                    temp,
+                ],
+            });
+        }
+        for _ in 0..70 {
+            let d = Vec3::new(
+                rng.range(-1.0, 1.0),
+                rng.range(0.6, 1.6),
+                rng.range(-1.0, 1.0),
+            )
+            .normalize();
+            let v = d * rng.range(0.4, 1.4);
+            sparks.push(crate::render::Spark {
+                pos: [at.x, at.y + 0.03, at.z, rng.range(0.8, 2.0)],
+                vel: [v.x, v.y, v.z, temp],
+            });
+        }
+        self.renderer.spawn_sparks(&sparks);
+        // Look in, for a moment.
+        self.watch = Some((at, 6.0));
+    }
+
     /// Where leaning sticks meet: the prop already there, or where one would go for a
     /// stick with its foot at `spot` (center, radius).
     fn lean_prop(&self, spot: Vec3) -> (Vec3, f32) {
@@ -1194,7 +1237,7 @@ impl App {
             Quat::from_rotation_y(self.tending.yaw.unwrap_or(0.0)),
             5,
         );
-        s.rest_now(&self.world.support, &self.world.air);
+        s.rest_now(&self.world.place, &self.world.air);
         Some(s)
     }
 
@@ -1257,10 +1300,10 @@ impl App {
                     if i == 0 {
                         let _ = self.apply(&bring);
                         if let Some((at, radius)) = prop {
-                            let _ = self.world.apply(&Command::Prop { at, radius });
+                            self.quiet(Command::Prop { at, radius });
                         }
                     } else {
-                        let _ = self.world.apply(&bring);
+                        self.quiet(bring);
                     }
                 }
                 self.refresh();
@@ -1274,7 +1317,7 @@ impl App {
                     && let Some(spot) = spot
                 {
                     let (at, radius) = self.lean_prop(spot);
-                    let _ = self.world.apply(&Command::Prop { at, radius });
+                    self.quiet(Command::Prop { at, radius });
                 }
                 let (wood, shape, (radius, length), damp) = if action == Action::AddLog {
                     (
@@ -1313,7 +1356,7 @@ impl App {
             Action::Match => {
                 let Some(at) = spot else { return };
                 // Lighting it is what lets it burn.
-                let _ = self.world.apply(&Command::Pause { on: false });
+                self.quiet(Command::Pause { on: false });
                 let _ = self.apply(&Command::Light {
                     at: at + Vec3::Y * 0.01,
                 });
@@ -1324,8 +1367,8 @@ impl App {
                     at: at + Vec3::new(0.0, 0.03, 0.07),
                     dir: Vec3::new(0.0, -0.1, -1.0),
                     power: 1.0,
+                    secs: 3.0,
                 });
-                self.menus.bellows = 3.0;
             }
             Action::Salt => {
                 let Some(at) = spot else { return };
@@ -1333,44 +1376,6 @@ impl App {
                     salt: self.tending.salt,
                     at,
                 });
-                // A glittering pinch falls in, and colored sparks burst where it lands.
-                let (hue, _) = salt_color(self.tending.salt);
-                let temp = 4000.0 + hue * 1000.0;
-                let mut sparks = Vec::new();
-                let mut rng = pyrenity_sim::rng::Rng::new((self.time * 1000.0) as u64);
-                for k in 0..40 {
-                    let from = at + Vec3::new(rng.range(-0.01, 0.01), 0.28, rng.range(-0.01, 0.01));
-                    sparks.push(crate::render::Spark {
-                        pos: [
-                            from.x,
-                            from.y - k as f32 * 0.004,
-                            from.z,
-                            0.6 + 0.3 * rng.range(0.0, 1.0),
-                        ],
-                        vel: [
-                            rng.range(-0.03, 0.03),
-                            -0.45 - rng.range(0.0, 0.2),
-                            rng.range(-0.03, 0.03),
-                            temp,
-                        ],
-                    });
-                }
-                for _ in 0..70 {
-                    let d = Vec3::new(
-                        rng.range(-1.0, 1.0),
-                        rng.range(0.6, 1.6),
-                        rng.range(-1.0, 1.0),
-                    )
-                    .normalize();
-                    let v = d * rng.range(0.4, 1.4);
-                    sparks.push(crate::render::Spark {
-                        pos: [at.x, at.y + 0.03, at.z, rng.range(0.8, 2.0)],
-                        vel: [v.x, v.y, v.z, temp],
-                    });
-                }
-                self.renderer.spawn_sparks(&sparks);
-                // Look in, for a moment.
-                self.watch = Some((at, 6.0));
             }
             Action::Marshmallow => {
                 let Some(at) = spot else { return };
@@ -1386,10 +1391,8 @@ impl App {
                     at: s.center() + Vec3::Y * 0.02,
                     rot: Quat::from_rotation_y(self.tending.yaw.unwrap_or(0.0)),
                 });
-                // Close in to watch it go, from wherever the view was.
+                // Everyone closes in to watch it go (see `App::after`).
                 self.end_action();
-                self.rig = None;
-                self.follow = self.world.sheets.last().map(|s| s.id);
                 return;
             }
         }

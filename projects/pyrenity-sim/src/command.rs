@@ -11,7 +11,7 @@ use crate::sheet::{Sheet, SheetKind};
 use crate::tinder::{Tinder, TinderKind};
 use crate::wood::Wood;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Command {
     /// Clears the fireplace.
     Clear,
@@ -63,11 +63,13 @@ pub enum Command {
     Damper {
         open: f32,
     },
-    /// Blows air in with the bellows from `at` along `dir`, power 0 to 1.
+    /// Blows air in with the bellows from `at` along `dir`, power 0 to 1, for `secs` (a
+    /// puff ends by itself, wherever it was started).
     Bellows {
         at: Vec3,
         dir: Vec3,
         power: f32,
+        secs: f32,
     },
     /// Stops blowing.
     BellowsStop,
@@ -111,6 +113,10 @@ pub enum Command {
     TimeScale {
         scale: f32,
     },
+    /// Sunrise, day, dusk or night, outdoors.
+    TimeOfDay {
+        at: crate::site::TimeOfDay,
+    },
     /// Tosses a pinch of colorful salt onto the flames from above `at`.
     Sprinkle {
         salt: crate::treats::Salt,
@@ -147,6 +153,65 @@ pub enum Command {
     Revive,
 }
 
+/// How long a bellows puff may be asked to last, seconds.
+pub const LONGEST_PUFF: f32 = 60.0;
+/// How far into the past a fire may be built already burning: as far as one burns on
+/// while away.
+pub const MOST_WARM: f32 = 6.0 * 3600.0;
+
+impl Command {
+    /// Whether every number in it is one the fire can take: finite, and in reason. A
+    /// shared fire's host checks what others ask for with this.
+    pub fn sane(&self) -> bool {
+        let n = |v: f32, lo: f32, hi: f32| v.is_finite() && (lo..=hi).contains(&v);
+        let p = |v: Vec3| v.is_finite() && v.abs().max_element() <= 20.0;
+        let q = |r: Quat| r.is_finite();
+        let size = |radius: f32, length: f32| n(radius, 0.001, 0.5) && n(length, 0.01, 3.0);
+        match self {
+            Command::Build { warm, .. } => warm.is_none_or(|s| n(s, 0.0, MOST_WARM)),
+            Command::AddLog {
+                radius,
+                length,
+                moisture,
+                pos,
+                rot,
+                ..
+            } => size(*radius, *length) && n(*moisture, 0.0, 1.0) && p(*pos) && q(*rot),
+            Command::Bring {
+                radius,
+                length,
+                pos,
+                rot,
+                ..
+            } => size(*radius, *length) && p(*pos) && q(*rot),
+            Command::AddTinder { pos, scale, .. } => p(*pos) && n(*scale, 0.01, 5.0),
+            Command::AddSheet { size, at, rot, .. } => {
+                size.is_finite()
+                    && size.min_element() > 0.0
+                    && size.max_element() <= 2.0
+                    && p(*at)
+                    && q(*rot)
+            }
+            Command::Place { pos, rot, .. } | Command::Carry { pos, rot, .. } => p(*pos) && q(*rot),
+            Command::Light { at } | Command::Sprinkle { at, .. } | Command::Marshmallow { at } => {
+                p(*at)
+            }
+            Command::Damper { open } => open.is_finite(),
+            Command::Bellows {
+                at,
+                dir,
+                power,
+                secs,
+            } => p(*at) && dir.is_finite() && power.is_finite() && n(*secs, 0.0, LONGEST_PUFF),
+            Command::Rake { from, to } => p(*from) && p(*to),
+            Command::Poke { at, dir, .. } => p(*at) && dir.is_finite(),
+            Command::TimeScale { scale } => scale.is_finite(),
+            Command::Prop { at, radius } => p(*at) && n(*radius, 0.0, 2.0),
+            _ => true,
+        }
+    }
+}
+
 impl World {
     /// Carries out a command. Returns an error for one that cannot apply (an unknown id).
     pub fn apply(&mut self, cmd: &Command) -> Result<(), String> {
@@ -156,7 +221,9 @@ impl World {
                 let rng = self.rng.clone();
                 let draft = self.air.draft;
                 let site = self.site;
+                let (steps, pending) = self.clock();
                 *self = World::at_site(0, site);
+                self.set_clock(steps, pending);
                 self.rng = rng;
                 self.settings = settings;
                 self.air.draft = draft;
@@ -164,7 +231,9 @@ impl World {
             Command::SetSite { site } => {
                 let settings = self.settings.clone();
                 let rng = self.rng.clone();
+                let (steps, pending) = self.clock();
                 *self = World::at_site(0, *site);
+                self.set_clock(steps, pending);
                 self.rng = rng;
                 self.settings = settings;
             }
@@ -230,8 +299,14 @@ impl World {
             }
             Command::Light { at } => self.light(*at, 8.0),
             Command::Damper { open } => self.air.draft = open.clamp(0.0, 1.0),
-            Command::Bellows { at, dir, power } => {
-                self.air.blow = Some((*at, dir.normalize_or(Vec3::NEG_Z), power.clamp(0.0, 1.0)))
+            Command::Bellows {
+                at,
+                dir,
+                power,
+                secs,
+            } => {
+                self.air.blow = Some((*at, dir.normalize_or(Vec3::NEG_Z), power.clamp(0.0, 1.0)));
+                self.air.blow_left = secs.max(0.0);
             }
             Command::BellowsStop => self.air.blow = None,
             Command::Rake { from, to } => self.coals.rake(*from, *to, 0.6),
@@ -348,6 +423,7 @@ impl World {
             },
             Command::MarshmallowOut => self.marshmallow = None,
             Command::TimeScale { scale } => self.settings.time_scale = scale.clamp(0.0, 600.0),
+            Command::TimeOfDay { at } => self.settings.time_of_day = *at,
             Command::AutoTend { on } => self.settings.auto_tend = *on,
             Command::Revive => self.revive(),
             Command::Pause { on } => {

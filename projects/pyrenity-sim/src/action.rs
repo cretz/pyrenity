@@ -7,7 +7,7 @@ use glam::{Quat, Vec3};
 use crate::World;
 use crate::burn::Event;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ActionKind {
     /// Jab the poker at a point, along `dir`.
     Poke { at: Vec3, dir: Vec3, hard: bool },
@@ -22,7 +22,7 @@ pub enum ActionKind {
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Action {
     pub kind: ActionKind,
     /// Seconds into it.

@@ -99,8 +99,83 @@ struct Globals {
     misc: [f32; 4],
     /// x: where the fire is (0 fireplace, 1 campfire), y: how many occluders.
     site: [f32; 4],
+    sky_top: [f32; 4],
+    sky_low: [f32; 4],
+    sun: [f32; 4],
+    sun_col: [f32; 4],
     /// Logs that cast shadows from the firelight: pairs of (end a, radius), (end b, 0).
     occluders: [[f32; 4]; 32],
+}
+
+/// The sky outdoors at some time of day: its colors, the sun, and the light it gives.
+/// Indoors it is always night outside.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sky {
+    /// Overhead, and at the horizon.
+    pub top: Vec3,
+    pub low: Vec3,
+    /// Toward the sun.
+    pub sun: Vec3,
+    /// Sunlight (none at night).
+    pub sun_col: Vec3,
+    /// Light from the whole sky.
+    pub ambient: Vec3,
+    /// How much day it is: 0 night, 1 full day.
+    pub day: f32,
+}
+
+impl Sky {
+    pub fn at(t: pyrenity_sim::site::TimeOfDay) -> Sky {
+        use pyrenity_sim::site::TimeOfDay as T;
+        match t {
+            // The sun just up, low on the left over the sea: warm gold and pink, the sky
+            // still pale blue above.
+            T::Sunrise => Sky {
+                top: Vec3::new(0.18, 0.26, 0.5),
+                low: Vec3::new(1.0, 0.62, 0.42),
+                sun: Vec3::new(-0.55, 0.1, -0.83).normalize(),
+                sun_col: Vec3::new(1.1, 0.66, 0.38),
+                ambient: Vec3::new(0.13, 0.12, 0.15),
+                day: 0.65,
+            },
+            T::Day => Sky {
+                top: Vec3::new(0.3, 0.5, 0.95),
+                low: Vec3::new(0.8, 0.88, 1.0),
+                sun: Vec3::new(0.35, 0.75, -0.55).normalize(),
+                sun_col: Vec3::new(1.05, 1.0, 0.92),
+                ambient: Vec3::new(0.2, 0.24, 0.32),
+                day: 1.0,
+            },
+            // The sun going down on the right, deep orange, the sky above turning dark.
+            T::Dusk => Sky {
+                top: Vec3::new(0.07, 0.07, 0.2),
+                low: Vec3::new(0.85, 0.38, 0.22),
+                sun: Vec3::new(0.55, 0.04, -0.83).normalize(),
+                sun_col: Vec3::new(1.0, 0.42, 0.2),
+                ambient: Vec3::new(0.08, 0.06, 0.09),
+                day: 0.4,
+            },
+            // Moonlight.
+            T::Night => Sky {
+                top: Vec3::ZERO,
+                low: Vec3::ZERO,
+                sun: Vec3::new(-0.5, 0.45, -0.7).normalize(),
+                sun_col: Vec3::ZERO,
+                ambient: Vec3::new(0.012, 0.017, 0.032),
+                day: 0.0,
+            },
+        }
+    }
+
+    /// Moves a step `k` (0 to 1) of the way toward another, for a gentle change.
+    pub fn ease(&mut self, to: &Sky, k: f32) {
+        self.top = self.top.lerp(to.top, k);
+        self.low = self.low.lerp(to.low, k);
+        self.sun = self.sun.lerp(to.sun, k).try_normalize().unwrap_or(to.sun);
+        self.sun_col = self.sun_col.lerp(to.sun_col, k);
+        self.ambient = self.ambient.lerp(to.ambient, k);
+        self.day += (to.day - self.day) * k;
+    }
 }
 
 /// A light from the fire.
@@ -223,6 +298,8 @@ pub struct FrameInput<'a> {
     pub flame_near: f32,
     /// Where the waves are at the beach, 0 to 1.
     pub wave: f32,
+    /// The sky outdoors.
+    pub sky: Sky,
     /// Paper lying on the fire (middle, radius, how much of it is still whole), most whole
     /// first: the flames under it are held down. The first `MAX_COVERS` count.
     pub covers: Vec<(Vec3, f32, f32)>,
@@ -1234,6 +1311,10 @@ impl Renderer {
                 f.wave,
                 0.0,
             ],
+            sky_top: [f.sky.top.x, f.sky.top.y, f.sky.top.z, f.sky.day],
+            sky_low: [f.sky.low.x, f.sky.low.y, f.sky.low.z, 0.0],
+            sun: [f.sky.sun.x, f.sky.sun.y, f.sky.sun.z, 0.0],
+            sun_col: [f.sky.sun_col.x, f.sky.sun_col.y, f.sky.sun_col.z, 0.0],
             occluders: {
                 let mut o = [[0.0f32; 4]; 32];
                 for (k, (a, b, r)) in f.occluders.iter().take(16).enumerate() {

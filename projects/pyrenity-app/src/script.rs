@@ -2,8 +2,9 @@
 //! checks). One command per line; `#` starts a comment.
 //!
 //!   build LAYOUT WOOD [warm SECS]   clear   light [X Y Z]   skip SECS   wait SECS
-//!   scale X   damper X   bellows X Y Z DX DY DZ POWER | bellows off   quality N
+//!   scale X   damper X   bellows X Y Z DX DY DZ POWER [SECS] | bellows off   quality N
 //!   exposure X   camera EX EY EZ TX TY TZ [FOV]   camera rug   undo   status
+//!   time sunrise|day|dusk|night   (outdoors)
 //!   add-log WOOD SHAPE R LEN X Y Z [YAW] [PITCH]   remove ID   settle SECS
 //!   expect-power MIN [MAX]   (fails the script when the fire's power is outside)
 //!   do ACTION   (poke, roll, move, take-out, log, kindling, tinder, match, bellows, salt,
@@ -141,6 +142,10 @@ impl App {
             "scale" => self.apply(&Command::TimeScale {
                 scale: num(words, 1)?,
             })?,
+            "time" => self.apply(&Command::TimeOfDay {
+                at: pyrenity_sim::site::TimeOfDay::parse(w(1))
+                    .ok_or("time of day: sunrise, day, dusk or night")?,
+            })?,
             "damper" => self.apply(&Command::Damper {
                 open: num(words, 1)?,
             })?,
@@ -150,10 +155,13 @@ impl App {
                 } else {
                     let at = Vec3::new(num(words, 1)?, num(words, 2)?, num(words, 3)?);
                     let dir = Vec3::new(num(words, 4)?, num(words, 5)?, num(words, 6)?);
+                    // Seconds, else the longest a shared fire allows (or until `bellows off`).
+                    let secs = num(words, 8).unwrap_or(pyrenity_sim::command::LONGEST_PUFF);
                     self.apply(&Command::Bellows {
                         at,
                         dir,
                         power: num(words, 7)?,
+                        secs,
                     })?;
                 }
             }

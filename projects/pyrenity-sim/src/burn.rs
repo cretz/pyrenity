@@ -27,7 +27,7 @@ const CHAR_KEEP: f32 = 0.55;
 const AUTO_LIGHT: f32 = 520.0;
 
 /// Something to light: a match flame or similar, for a while.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Pilot {
     pub at: Vec3,
     pub radius: f32,

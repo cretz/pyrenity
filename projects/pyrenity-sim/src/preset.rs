@@ -9,7 +9,7 @@ use crate::tinder::TinderKind;
 use crate::wood::Wood;
 
 /// A way to build a fire. New ones only go at the end.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Layout {
     /// Two logs on the grate and one across them: the yule log look.
     Classic,

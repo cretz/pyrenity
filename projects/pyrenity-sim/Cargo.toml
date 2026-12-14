@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 glam = { workspace = true }
+postcard = { workspace = true }
+serde = { workspace = true }
 rapier3d = { version = "0.36", features = ["enhanced-determinism"] }
 
 [lints]

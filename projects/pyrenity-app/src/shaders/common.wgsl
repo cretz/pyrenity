@@ -17,6 +17,14 @@ struct Globals {
     misc: vec4<f32>,
     // x where the fire is: 0 fireplace, 1 campfire; y how many occluders.
     site: vec4<f32>,
+    // The sky outdoors: rgb overhead, w how much day it is (0 night, 1 full day).
+    sky_top: vec4<f32>,
+    // rgb at the horizon (also the haze far off).
+    sky_low: vec4<f32>,
+    // xyz toward the sun.
+    sun: vec4<f32>,
+    // rgb sunlight (black at night, and indoors).
+    sun_col: vec4<f32>,
     // Logs casting shadows: (end a, radius), (end b, 0) pairs.
     occluders: array<vec4<f32>, 32>,
 };
@@ -267,6 +275,15 @@ fn fire_light(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, shine: f32) -> Lit {
         let h = normalize(ld + v);
         let s = pow(max(dot(n, h), 0.0), shine) * (shine + 8.0) / 25.0;
         out.spec += col * (s * atten * vis * ndl);
+    }
+    // Sunlight outdoors by day.
+    let sc = g.sun_col.rgb;
+    if dot(sc, sc) > 0.0 {
+        let sd = g.sun.xyz;
+        let ndl = max(dot(n, sd), 0.0);
+        out.diffuse += sc * ndl;
+        let h = normalize(sd + v);
+        out.spec += sc * (pow(max(dot(n, h), 0.0), shine) * (shine + 8.0) / 25.0 * ndl);
     }
     return out;
 }

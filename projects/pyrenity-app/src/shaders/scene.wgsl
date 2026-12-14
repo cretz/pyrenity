@@ -168,24 +168,36 @@ fn surface(m: u32, p: vec3<f32>, n: vec3<f32>, uv: vec2<f32>) -> Surface {
         }
         // Hearth: a slab of slate.
         case 4u: {
-            // Big flagstones of warm grey stone, each its own shade.
-            let fx = floor((q.x + 3.0) / 0.48);
-            let fz = floor((q.y + 3.0) / 0.46);
-            let fid = hash21(vec2<f32>(fx, fz));
-            let gx = fract((q.x + 3.0) / 0.48);
-            let gz = fract((q.y + 3.0) / 0.46);
-            let joint = 1.0 - smoothstep(0.0, 0.012, min(min(gx, 1.0 - gx), min(gz, 1.0 - gz)));
-            let k = fbm2(q * vec2<f32>(3.5, 5.0) + vec2<f32>(fid * 20.0));
-            let fine = noise2(q * 120.0);
-            let tone = mix(vec3<f32>(0.34, 0.31, 0.28), vec3<f32>(0.42, 0.36, 0.30), fid);
-            s.albedo = tone * (0.78 + 0.4 * k) * (0.92 + 0.12 * fine) * (1.0 - 0.5 * joint);
-            // Scorch near the firebox.
-            let scorch = (1.0 - smoothstep(0.0, 0.25, p.z)) * (1.0 - smoothstep(0.3, 0.6, abs(p.x)));
-            s.albedo *= 1.0 - 0.35 * scorch;
-            s.shine = 30.0;
-            s.spec = 0.12;
-            s.height = k * 0.6 + fine * 0.15 - joint;
-            s.bump = 0.0015;
+            // One long slab of dark slate, honed on top, its edge left a little rougher.
+            // Slate splits in thin layers along its length, so its markings run long.
+            let top = n.y > 0.5;
+            let layers = fbm2(vec2<f32>(q.x * 1.2, q.y * 9.0));
+            let cloud = fbm2(q * 2.2 + vec2<f32>(7.0, 3.0));
+            let fine = noise2(q * 160.0);
+            let vein = smoothstep(0.035, 0.0, abs(noise2(vec2<f32>(q.x * 2.0, q.y * 14.0)) - 0.5));
+            var c = vec3<f32>(0.19, 0.195, 0.205) * (0.75 + 0.5 * cloud) * (0.85 + 0.3 * layers);
+            c *= 0.94 + 0.12 * fine;
+            // Faint rusty and paler seams, as real slate has.
+            c = mix(c, vec3<f32>(0.30, 0.27, 0.23), 0.35 * vein);
+            if top {
+                // Soot and a dusting of fine ash near the opening, from years of use.
+                let near = (1.0 - smoothstep(0.0, 0.3, p.z)) * (1.0 - smoothstep(0.35, 0.7, abs(p.x)));
+                let dust = near * smoothstep(0.35, 0.75, fbm2(p.xz * 9.0));
+                c *= 1.0 - 0.3 * near;
+                c = mix(c, vec3<f32>(0.42, 0.40, 0.38), 0.45 * dust);
+                s.shine = 48.0;
+                s.spec = 0.16 * (1.0 - 0.7 * dust);
+            } else {
+                // The cut edge: lighter and rougher, its top corner eased and catching
+                // the light.
+                c *= 1.2;
+                c += vec3<f32>(0.1) * smoothstep(-0.014, -0.002, p.y);
+                s.shine = 20.0;
+                s.spec = 0.06;
+            }
+            s.albedo = c;
+            s.height = layers * 0.5 + fine * 0.2;
+            s.bump = select(0.003, 0.0012, top);
         }
         // Mantel: an old dark oak beam.
         case 5u: {
@@ -354,21 +366,32 @@ fn surface(m: u32, p: vec3<f32>, n: vec3<f32>, uv: vec2<f32>) -> Surface {
             s.shine = 18.0;
             s.spec = 0.05;
         }
-        // The night sky: deep blue fading to black overhead, a moonlit haze low down, and
-        // stars.
+        // The sky. At night deep blue fading to black overhead, a moonlit haze low down,
+        // and stars. By day (and at sunrise and dusk) its colors from overhead to the
+        // horizon, brightest toward the sun, with the sun itself.
         case 17u: {
             let dir = normalize(p);
             let up = clamp(dir.y, 0.0, 1.0);
-            var c = mix(vec3<f32>(0.005, 0.007, 0.014), vec3<f32>(0.0015, 0.002, 0.005), smoothstep(0.0, 0.5, up));
+            let day = g.sky_top.w;
+            let night = 1.0 - day;
+            var c = mix(vec3<f32>(0.005, 0.007, 0.014), vec3<f32>(0.0015, 0.002, 0.005), smoothstep(0.0, 0.5, up)) * night;
             let moon_dir = normalize(vec3<f32>(-0.5, 0.45, -0.7));
             let m = max(dot(dir, moon_dir), 0.0);
-            c += vec3<f32>(0.03, 0.035, 0.05) * pow(m, 18.0);
-            c += vec3<f32>(0.9, 0.9, 0.85) * smoothstep(0.9993, 0.9996, m);
+            c += vec3<f32>(0.03, 0.035, 0.05) * pow(m, 18.0) * night;
+            c += vec3<f32>(0.9, 0.9, 0.85) * smoothstep(0.9993, 0.9996, m) * night * night;
             let cell = floor(dir * 420.0);
             let h = hash21(cell.xy + cell.z * 17.0);
             let star = smoothstep(0.9965, 1.0, h) * smoothstep(0.05, 0.25, up);
             let twinkle = 0.7 + 0.3 * sin(g.eye.w * (1.0 + 3.0 * h) + h * 50.0);
-            c += vec3<f32>(0.6, 0.65, 0.8) * star * twinkle;
+            c += vec3<f32>(0.6, 0.65, 0.8) * star * twinkle * pow(night, 4.0);
+            // Day: the horizon glows most around the sun, as at sunrise and dusk.
+            let sd = g.sun.xyz;
+            let toward = max(dot(normalize(vec3<f32>(dir.x, 0.0, dir.z) + vec3<f32>(0.0, 1e-4, 0.0)), normalize(vec3<f32>(sd.x, 0.0, sd.z) + vec3<f32>(0.0, 1e-4, 0.0))), 0.0);
+            let low = g.sky_low.rgb * (0.55 + 0.45 * toward * toward);
+            c += mix(low, g.sky_top.rgb, smoothstep(0.0, 0.45, up));
+            let sm = max(dot(dir, sd), 0.0);
+            c += g.sun_col.rgb * (0.25 * pow(sm, 12.0) + 0.6 * pow(sm, 200.0));
+            c += g.sun_col.rgb * 6.0 * smoothstep(0.9994, 0.9997, sm);
             s.albedo = vec3<f32>(0.0);
             s.spec = 0.0;
             s.emit = c;
@@ -426,7 +449,10 @@ fn surface(m: u32, p: vec3<f32>, n: vec3<f32>, uv: vec2<f32>) -> Surface {
             let w1 = noise2(vec2<f32>(p.x * 0.6 + t * 0.05, p.z * 1.4 - t * 0.3));
             let w2 = noise2(vec2<f32>(p.x * 2.3 - t * 0.1, p.z * 4.0 - t * 0.7));
             let wave = w1 * 0.6 + w2 * 0.4;
-            var c = vec3<f32>(0.004, 0.008, 0.016) * (0.7 + 0.6 * wave);
+            let day = g.sky_top.w;
+            // By day the sea is the sky's colors, darker and deeper blue-green.
+            let sea_day = mix(g.sky_low.rgb, g.sky_top.rgb, 0.6) * vec3<f32>(0.35, 0.5, 0.55);
+            var c = mix(vec3<f32>(0.004, 0.008, 0.016), sea_day, day) * (0.7 + 0.6 * wave);
             // Waves rolling in to the shore: a crest travels in, breaks into white water
             // near the sand, then another behind it. In time with the sound.
             let d = -5.6 - p.z;
@@ -441,14 +467,21 @@ fn surface(m: u32, p: vec3<f32>, n: vec3<f32>, uv: vec2<f32>) -> Surface {
                 crest += band * size * (1.0 - smoothstep(0.6, 0.66, pk));
             }
             let white = (1.0 - smoothstep(0.0, 1.0, d)) * (smoothstep(0.52, 0.6, ph) - smoothstep(0.75, 0.95, ph));
-            c += vec3<f32>(0.05, 0.06, 0.07) * (crest * (0.5 + 0.5 * w2) + white * (0.6 + 0.4 * w1));
-            // Moonlight glitter in a path toward the moon.
+            // White water is far brighter by day.
+            let foam_light = 1.0 + 4.0 * day;
+            c += vec3<f32>(0.05, 0.06, 0.07) * foam_light * (crest * (0.5 + 0.5 * w2) + white * (0.6 + 0.4 * w1));
+            // Moonlight glitter in a path toward the moon, or sunlight toward the sun.
             let moon_x = -0.5 / 0.7 * (-p.z);
             let path = 1.0 - smoothstep(0.0, 2.0 + 0.04 * (-p.z), abs(p.x - moon_x));
             let glint = smoothstep(0.62, 0.8, w2 * 0.7 + w1 * 0.5);
-            c += vec3<f32>(0.25, 0.27, 0.3) * path * glint * 0.4;
+            c += vec3<f32>(0.25, 0.27, 0.3) * path * glint * 0.4 * (1.0 - day);
+            let sd = g.sun.xyz;
+            let sun_x = sd.x / max(-sd.z, 0.2) * (-p.z);
+            let sun_path = 1.0 - smoothstep(0.0, 1.5 + 0.08 * (-p.z), abs(p.x - sun_x));
+            let low_sun = 1.0 - smoothstep(0.1, 0.6, sd.y);
+            c += g.sun_col.rgb * sun_path * glint * (0.15 + 0.45 * low_sun) * step(0.0, -sd.z);
             let surf = (1.0 - smoothstep(0.0, 0.5, p.z + 5.6 - 0.25 * sin(t * 0.6 + p.x * 0.4))) * smoothstep(-6.4, -5.6, p.z);
-            c += vec3<f32>(0.05, 0.055, 0.06) * surf * (0.6 + 0.4 * w2);
+            c += vec3<f32>(0.05, 0.055, 0.06) * foam_light * surf * (0.6 + 0.4 * w2);
             s.albedo = vec3<f32>(0.0);
             s.spec = 0.0;
             s.emit = c;
@@ -513,7 +546,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // Outdoors, things far from the fire fade into the night.
     if g.site.x > 0.5 && g.site.x < 2.5 && in.mat != 17u && in.mat != 21u && in.mat != 24u {
         let far = length(in.pos - g.eye.xyz);
-        c = mix(c, vec3<f32>(0.003, 0.004, 0.008), smoothstep(2.5, 11.0, far) * 0.85);
+        // By day the haze is the color low in the sky, and lighter.
+        let day = g.sky_top.w;
+        let haze = mix(vec3<f32>(0.003, 0.004, 0.008), g.sky_low.rgb * 0.8, day);
+        c = mix(c, haze, smoothstep(2.5 + 6.0 * day, 11.0 + 30.0 * day, far) * mix(0.85, 0.6, day));
     }
     return vec4<f32>(c, 1.0);
 }

@@ -11,6 +11,7 @@ pub mod music;
 pub mod paper;
 pub mod render;
 pub mod script;
+pub mod share;
 pub mod tend;
 pub mod ui;
 pub mod view;
@@ -134,9 +135,21 @@ pub struct App {
     fill: f32,
     /// The camera eases toward this.
     pub camera_goal: Camera,
+    /// The sky outdoors, easing toward the time of day chosen.
+    pub sky: render::Sky,
     /// Snapshots from just before each change, newest last.
     pub undo: Vec<World>,
     last_dt: f32,
+    /// Sharing this fire with other devices, if it is.
+    pub share: Option<share::Share>,
+    /// This device's own fire while at someone else's, to come back to.
+    kept: Option<Box<Kept>>,
+}
+
+/// A fire put aside: the world and its pictures.
+pub(crate) struct Kept {
+    pub world: World,
+    pub pictures: std::collections::HashMap<u32, paper::Picture>,
 }
 
 /// How many undo snapshots to keep.
@@ -189,11 +202,14 @@ impl App {
             build_undo: 0,
             light_from: None,
             camera_goal: Camera::rug(aspect),
+            sky: render::Sky::at(pyrenity_sim::site::TimeOfDay::Night),
             camera: Camera::rug(aspect),
             time: 0.0,
             exposure: 1.0,
             undo: Vec::new(),
             last_dt: 1.0 / 60.0,
+            share: None,
+            kept: None,
         };
         app.refresh();
         app
@@ -214,8 +230,20 @@ impl App {
         self.renderer.set_quality(Quality::tier(tier));
     }
 
-    /// Carries out a command, keeping a snapshot for undo first.
+    /// Carries out a command, keeping a snapshot for undo first. While sharing, it goes
+    /// to every device and happens a moment later, at its step.
     pub fn apply(&mut self, cmd: &Command) -> Result<(), String> {
+        let op = self.op_for(cmd);
+        self.exec(op)
+    }
+
+    /// A change that is not a step of its own to undo (pausing while building, say).
+    pub fn quiet(&mut self, cmd: Command) {
+        let _ = self.exec(share::Op::Quiet(cmd));
+    }
+
+    /// Carries out a command here and now, keeping a snapshot for undo first.
+    fn apply_now(&mut self, cmd: &Command) -> Result<(), String> {
         let before = self.world.clone();
         self.world.apply(cmd)?;
         self.undo.push(before);
@@ -237,14 +265,26 @@ impl App {
             self.menus.message = Some(("That's where this build began.".into(), 3.0));
             return true;
         }
-        match self.undo.pop() {
-            Some(w) => {
-                self.world = w;
-                self.refresh();
-                true
-            }
-            None => false,
+        if self.undo.is_empty() {
+            return false;
         }
+        let _ = self.exec(share::Op::Undo);
+        true
+    }
+
+    fn undo_now(&mut self) {
+        if let Some(w) = self.undo.pop() {
+            self.restore(w);
+            self.refresh();
+        }
+    }
+
+    /// Brings back an earlier fire (undo, cancel). The clock runs on: a shared fire keeps
+    /// time by it.
+    fn restore(&mut self, w: World) {
+        let (steps, pending) = self.world.clock();
+        self.world = w;
+        self.world.set_clock(steps, pending);
     }
 
     /// Re-reads the world into the view and burn tiles at once.
@@ -328,7 +368,8 @@ impl App {
         for c in &cmds {
             let _ = self.apply(c);
         }
-        if settle > 0.0 {
+        // While sharing, the flames catch up when the fire arrives (see `App::after`).
+        if settle > 0.0 && self.share.is_none() {
             self.settle_flames(settle);
         }
         if let Ok(mut s) = self.synth.lock() {
@@ -343,16 +384,26 @@ impl App {
 
     /// Advances time by `dt` real seconds.
     pub fn advance(&mut self, dt: f32) {
-        let dt = dt.clamp(0.0, 0.1);
+        // A shared fire keeps up with real time even through long frames (a page out of
+        // sight), so others are not left waiting.
+        let most = if self.share.is_some() { 1.0 } else { 0.1 };
+        let dt = dt.clamp(0.0, most);
         self.time += dt;
         self.last_dt = dt;
-        let ticks = self.world.advance(dt);
+        let ticks = if self.share.is_some() {
+            self.share_advance(dt)
+        } else {
+            self.world.advance(dt)
+        };
         // Logs move with the physics between burn ticks: keep their pictures following.
         if ticks == 0 && (!self.world.actions.is_empty() || !self.world.physics.resting()) {
             self.view.update(&self.world);
         }
         self.step_heavy(dt);
         self.update_camera_goal();
+        self.share_view(dt);
+        let sky = render::Sky::at(self.world.settings.time_of_day);
+        self.sky.ease(&sky, (dt * 0.8).min(1.0));
         let low = (1.0 - self.view.fire_power() / 0.3).clamp(0.0, 1.0);
         let working = self.tending.building || self.tending.action.is_some();
         let fill_goal = low * if working { 1.0 } else { 0.5 };
@@ -399,7 +450,8 @@ impl App {
                 t.scale,
             );
         }
-        if self.world.site == pyrenity_sim::site::Site::Campfire {
+        // Fireflies come out at dusk and stay the night.
+        if self.world.site == pyrenity_sim::site::Site::Campfire && self.sky.day < 0.5 {
             fireflies(&mut self.props, self.time);
         }
     }
@@ -466,28 +518,36 @@ impl App {
     pub fn start_build(&mut self) {
         self.renderer.snap_exposure();
         self.end_action();
-        self.build_from = Some(self.world.clone());
-        let _ = self.apply(&Command::Clear);
-        let _ = self.world.apply(&Command::Pause { on: true });
-        self.build_undo = self.undo.len();
+        let _ = self.exec(share::Op::StartBuild);
         self.reset_view();
         self.tending.building = true;
         self.tending.lighting = false;
-        self.light_from = None;
         self.menus.panel = menus::Panel::None;
+    }
+
+    fn start_build_now(&mut self) {
+        self.build_from = Some(self.world.clone());
+        let _ = self.apply_now(&Command::Clear);
+        let _ = self.world.apply(&Command::Pause { on: true });
+        self.build_undo = self.undo.len();
+        self.light_from = None;
     }
 
     /// Gives up on the build: the fire from before comes back, as it was.
     pub fn cancel_build(&mut self) {
         self.renderer.snap_exposure();
         self.end_action();
+        let _ = self.exec(share::Op::CancelBuild);
+        self.tending.building = false;
+        self.tending.lighting = false;
+    }
+
+    fn cancel_build_now(&mut self) {
         if let Some(w) = self.build_from.take() {
-            self.world = w;
+            self.restore(w);
             self.undo.truncate(self.build_undo.saturating_sub(1));
         }
         let _ = self.world.apply(&Command::Pause { on: false });
-        self.tending.building = false;
-        self.tending.lighting = false;
         self.light_from = None;
         self.refresh();
     }
@@ -495,7 +555,7 @@ impl App {
     /// From building to lighting: what was built is kept to go back to.
     pub fn start_lighting(&mut self) {
         self.end_action();
-        self.light_from = Some(self.world.clone());
+        let _ = self.exec(share::Op::StartLighting);
         self.tending.lighting = true;
     }
 
@@ -503,16 +563,24 @@ impl App {
     pub fn back_to_build(&mut self) {
         self.renderer.snap_exposure();
         self.end_action();
+        let _ = self.exec(share::Op::BackToBuild);
+        self.tending.lighting = false;
+    }
+
+    fn back_to_build_now(&mut self) {
         if let Some(w) = self.light_from.take() {
-            self.world = w;
+            self.restore(w);
         }
         let _ = self.world.apply(&Command::Pause { on: true });
-        self.tending.lighting = false;
         self.refresh();
     }
 
     /// Lights every bit of tinder (or the middle, if there is none).
     pub fn light_all(&mut self) {
+        let _ = self.exec(share::Op::LightAll);
+    }
+
+    fn light_all_now(&mut self) {
         let _ = self.world.apply(&Command::Pause { on: false });
         let mut spots: Vec<Vec3> = self.world.tinder.iter().map(|t| t.pos).collect();
         if spots.is_empty() {
@@ -520,7 +588,7 @@ impl App {
             spots.push(Vec3::new(c.x, self.world.site.bed_y() + 0.03, c.z + 0.06));
         }
         for at in spots {
-            let _ = self.apply(&Command::Light { at });
+            let _ = self.apply_now(&Command::Light { at });
         }
     }
 
@@ -528,9 +596,13 @@ impl App {
     pub fn finish_build(&mut self) {
         self.renderer.snap_exposure();
         self.end_action();
-        let _ = self.world.apply(&Command::Pause { on: false });
+        let _ = self.exec(share::Op::FinishBuild);
         self.tending.building = false;
         self.tending.lighting = false;
+    }
+
+    fn finish_build_now(&mut self) {
+        let _ = self.world.apply(&Command::Pause { on: false });
         self.build_from = None;
         self.light_from = None;
     }
@@ -540,6 +612,7 @@ impl App {
         self.renderer.snap_exposure();
         self.rig = None;
         self.follow = None;
+        self.watch = None;
     }
 
     fn steer(&mut self) -> &mut camera::Rig {
@@ -669,6 +742,7 @@ impl App {
             self.fill,
             self.flame_near,
             self.wave,
+            &self.sky,
         );
         let mut enc = self.renderer.encode(target, &f);
         self.renderer.draw_ui(&mut enc, target, &mut self.ui);
@@ -694,6 +768,7 @@ impl App {
             self.fill,
             self.flame_near,
             self.wave,
+            &self.sky,
         );
         self.renderer.capture_with(&f, Some(&mut self.ui))
     }
@@ -716,6 +791,7 @@ impl App {
             self.fill,
             self.flame_near,
             self.wave,
+            &self.sky,
         );
         self.renderer.warm_fire(&f, secs);
     }
@@ -742,7 +818,8 @@ impl App {
         if let Ok(mut s) = self.synth.lock() {
             s.set_fire(self.view.fire_power(), hiss, sharp);
             s.waves = self.world.site == pyrenity_sim::site::Site::Beach;
-            s.night = self.world.site == pyrenity_sim::site::Site::Campfire;
+            // Crickets and owls, from dusk.
+            s.night = self.world.site == pyrenity_sim::site::Site::Campfire && self.sky.day < 0.5;
             self.wave = s.wave_phase();
             s.hear(events, sharp);
         }
@@ -764,10 +841,42 @@ impl App {
         }
         world.settle(2.0);
         self.world = world;
+        self.sky = render::Sky::at(self.world.settings.time_of_day);
         self.undo.clear();
         self.refresh();
         self.settle_flames(1.5);
         Ok(())
+    }
+
+    /// After leaving someone's fire: this device's own comes back, exactly as it was, and
+    /// burns on for the `away` seconds since. False if there is none kept here (the page
+    /// reloaded while away, say).
+    pub fn restore_own(&mut self, away: f32) -> bool {
+        let Some(kept) = self.kept.take() else {
+            return false;
+        };
+        let mut world = kept.world;
+        let catch_up = (away.max(0.0) * world.settings.time_scale).min(6.0 * 3600.0);
+        if catch_up > 1.0 {
+            world.fast_forward(catch_up);
+        }
+        world.settle(2.0);
+        self.world = world;
+        self.paper.restore(kept.pictures);
+        self.build_from = None;
+        self.light_from = None;
+        self.tending.building = false;
+        self.tending.lighting = false;
+        self.sky = render::Sky::at(self.world.settings.time_of_day);
+        self.undo.clear();
+        self.build_undo = 0;
+        self.end_action();
+        self.rig = None;
+        self.follow = None;
+        self.watch = None;
+        self.refresh();
+        self.settle_flames(1.5);
+        true
     }
 
     /// What someone first sees: a cozy oak fire, already burning nicely.
@@ -833,8 +942,15 @@ fn frame_input<'a>(
     fill: f32,
     flame_near: f32,
     wave: f32,
+    sky: &render::Sky,
 ) -> FrameInput<'a> {
     let power = view.fire_power();
+    // Indoors it is always evening by the fire.
+    let sky = if world.site.outdoors() {
+        *sky
+    } else {
+        render::Sky::at(pyrenity_sim::site::TimeOfDay::Night)
+    };
     FrameInput {
         camera,
         time,
@@ -847,10 +963,8 @@ fn frame_input<'a>(
             pyrenity_sim::site::Site::Hearth => Vec3::new(0.010, 0.011, 0.016),
             // A big dim hall, a little candlelight.
             pyrenity_sim::site::Site::Castle => Vec3::new(0.014, 0.012, 0.011),
-            // Moonlight.
-            pyrenity_sim::site::Site::Campfire | pyrenity_sim::site::Site::Beach => {
-                Vec3::new(0.012, 0.017, 0.032)
-            }
+            // The sky: moonlight at night.
+            pyrenity_sim::site::Site::Campfire | pyrenity_sim::site::Site::Beach => sky.ambient,
         } + Vec3::new(0.42, 0.33, 0.24) * fill)
             * tune.ambient,
         bounce: 0.14 * power * tune.bounce,
@@ -861,6 +975,7 @@ fn frame_input<'a>(
         style: tune.style,
         flame_near,
         wave,
+        sky,
         covers: {
             let mut c: Vec<_> = world
                 .sheets

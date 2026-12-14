@@ -7,6 +7,7 @@ use glam::Vec2;
 use pyrenity_sim::command::Command;
 use pyrenity_sim::log::Shape;
 use pyrenity_sim::preset::Layout;
+use pyrenity_sim::site::TimeOfDay;
 use pyrenity_sim::tinder::TinderKind;
 use pyrenity_sim::treats::Salt;
 use pyrenity_sim::wood::Wood;
@@ -36,16 +37,19 @@ pub enum HostRequest {
     FullScreen,
     /// Open a web page (in a new tab, or the browser).
     Open(String),
+    /// Show sharing: start sharing this fire, or see who is here.
+    Share,
 }
 
 pub struct Menus {
     pub panel: Panel,
+    /// The host can share the fire with other devices (the web page can).
+    pub can_share: bool,
     /// The layout and wood for building from a layout.
     pub layout: Layout,
     pub wood: Wood,
     pub requests: Vec<HostRequest>,
     /// Seconds of bellows left.
-    pub bellows: f32,
     /// Quality picked by hand, or None for automatic.
     pub quality: Option<u32>,
     /// Sleep timer: seconds left.
@@ -65,10 +69,10 @@ impl Default for Menus {
     fn default() -> Menus {
         Menus {
             panel: Panel::None,
+            can_share: false,
             layout: Layout::Teepee,
             wood: Wood::Oak,
             requests: Vec::new(),
-            bellows: 0.0,
             quality: None,
             sleep: None,
             message: None,
@@ -124,6 +128,7 @@ fn strings(v: &[&str]) -> Vec<String> {
 }
 
 /// A tile in the tend panel: what it does, its icon and label.
+#[derive(Clone, Copy)]
 struct TileDef {
     action: TileAction,
     icon: Icon,
@@ -266,6 +271,9 @@ impl App {
                     false,
                 ) {
                     self.reset_view();
+                    if let Some(s) = self.share.as_mut() {
+                        s.view_reset = true;
+                    }
                 }
             }
         }
@@ -291,12 +299,6 @@ impl App {
     }
 
     fn tick_menus(&mut self, dt: f32) {
-        if self.menus.bellows > 0.0 {
-            self.menus.bellows -= dt;
-            if self.menus.bellows <= 0.0 {
-                let _ = self.world.apply(&Command::BellowsStop);
-            }
-        }
         if let Some((_, left)) = &mut self.menus.message {
             *left -= dt;
             if *left <= 0.0 {
@@ -308,7 +310,7 @@ impl App {
             if *left <= 0.0 {
                 // Time for bed: stop tending and let it burn down, music fading out.
                 self.menus.sleep = None;
-                let _ = self.world.apply(&Command::AutoTend { on: false });
+                self.quiet(Command::AutoTend { on: false });
                 self.menus.fading = true;
             }
         }
@@ -400,6 +402,13 @@ impl App {
                 Panel::About
             };
         }
+        // Sharing is the page's (it holds the connections), where there is one.
+        if self.menus.can_share {
+            c.x -= self.ui.px(50.0);
+            if self.ui.icon_button(id("corner", 2), c, r, Icon::Share) {
+                self.menus.requests.push(HostRequest::Share);
+            }
+        }
     }
 
     /// A dying fire: an easy way to bring it back, just above the dock.
@@ -428,6 +437,11 @@ impl App {
     /// The panel's card, above the dock. Returns the inner area to fill.
     fn panel_card(&mut self, size: Vec2, height_pt: f32, title: &str) -> Rect {
         let w = self.ui.px(560.0).min(size.x - self.ui.px(20.0));
+        self.panel_card_w(size, w, height_pt, title)
+    }
+
+    /// A panel card `w` pixels wide.
+    fn panel_card_w(&mut self, size: Vec2, w: f32, height_pt: f32, title: &str) -> Rect {
         let bottom = self.dock_y(size) - self.ui.px(44.0);
         let h = self.ui.px(height_pt).min(bottom - self.ui.px(10.0));
         let r = Rect::new((size.x - w) * 0.5, bottom - h, w, h);
@@ -607,10 +621,11 @@ impl App {
         name: &str,
         tiles: &[TileDef],
         cols: usize,
+        tile_pt: f32,
     ) -> (f32, Option<usize>) {
         let gap = self.ui.px(8.0);
         let w = (area.w - gap * (cols as f32 - 1.0)) / cols as f32;
-        let h = self.ui.px(62.0);
+        let h = self.ui.px(tile_pt);
         let mut hit = None;
         for (k, t) in tiles.iter().enumerate() {
             let (cx, cy) = (k % cols, k / cols);
@@ -655,45 +670,124 @@ impl App {
     }
 
     fn draw_tend_panel(&mut self, size: Vec2) {
-        let w = self.ui.px(560.0).min(size.x - self.ui.px(20.0)) - self.ui.px(32.0);
-        let cols = self.tend_cols(w);
+        let narrow = self.ui.px(560.0).min(size.x - self.ui.px(20.0));
+        let cols = self.tend_cols(narrow - self.ui.px(32.0));
         let mut h = 34.0 + 20.0 + 44.0;
         for (_, tiles) in TEND_TILES.iter() {
             h += 20.0 + tiles.len().div_ceil(cols) as f32 * 70.0 + 4.0;
         }
-        let area = self.panel_card(size, h, "Tend the fire");
+        // A short screen (a phone on its side) can't fit the sections one under another:
+        // they go side by side in one row, as wide as the screen.
+        let room = (self.dock_y(size) - self.ui.px(54.0)) / self.ui.px(1.0);
+        let short = h > room;
+        // Side by side, each section under its name, if the screen is wide enough for every
+        // tile in one row. Else one grid of them all, without the names.
+        let n: usize = TEND_TILES.iter().map(|(_, t)| t.len()).sum();
+        let sections = TEND_TILES.len();
+        let gap = self.ui.px(8.0);
+        let between = self.ui.px(16.0);
+        let wide = size.x - self.ui.px(20.0);
+        let inner = wide - self.ui.px(32.0);
+        let row_tile =
+            (inner - gap * (n - sections) as f32 - between * (sections - 1) as f32) / n as f32;
+        let one_row = short && row_tile >= self.ui.px(74.0);
+        let grid_cols = (((inner + gap) / (self.ui.px(74.0) + gap)) as usize).clamp(3, n);
+        // Shorter still (the smallest phones on their side): the damper goes up beside the
+        // title, and the tiles shrink to fit.
+        let grid_rows = n.div_ceil(grid_cols) as f32;
+        let tight = short && !one_row && 34.0 + grid_rows * 70.0 + 4.0 + 44.0 > room;
+        let tile_pt = if tight {
+            ((room - 60.0) / grid_rows - 8.0).clamp(36.0, 62.0)
+        } else {
+            62.0
+        };
+        let (w, h) = if one_row {
+            (wide, 34.0 + 20.0 + 70.0 + 4.0 + 44.0)
+        } else if tight {
+            (wide, room)
+        } else if short {
+            (
+                wide,
+                34.0 + n.div_ceil(grid_cols) as f32 * 70.0 + 4.0 + 44.0,
+            )
+        } else {
+            (narrow, h)
+        };
+        let area = self.panel_card_w(size, w, h, "Tend the fire");
         let mut y = area.y;
         let mut chosen = None;
-        for (k, (label, tiles)) in TEND_TILES.iter().enumerate() {
-            self.ui
-                .text(Vec2::new(area.x, y), 12.5, colors::TEXT_DIM, label);
-            y += self.ui.px(20.0);
-            let (ny, hit) = self.tile_grid(area, y, &format!("tend {k}"), tiles, cols);
+        if one_row {
+            let mut x = area.x;
+            let mut bottom = y;
+            for (k, (label, tiles)) in TEND_TILES.iter().enumerate() {
+                let sw = row_tile * tiles.len() as f32 + gap * (tiles.len() - 1) as f32;
+                self.ui.text(Vec2::new(x, y), 12.5, colors::TEXT_DIM, label);
+                let part = Rect::new(x, area.y, sw, area.h);
+                let (ny, hit) = self.tile_grid(
+                    part,
+                    y + self.ui.px(20.0),
+                    &format!("tend {k}"),
+                    tiles,
+                    tiles.len(),
+                    62.0,
+                );
+                if let Some(i) = hit {
+                    chosen = Some(tiles[i].action);
+                }
+                bottom = bottom.max(ny);
+                x += sw + between;
+            }
+            y = bottom + self.ui.px(4.0);
+        } else if short {
+            let all: Vec<TileDef> = TEND_TILES
+                .iter()
+                .flat_map(|(_, t)| t.iter().copied())
+                .collect();
+            let (ny, hit) = self.tile_grid(area, y, "tend all", &all, grid_cols, tile_pt);
             if let Some(i) = hit {
-                chosen = Some(tiles[i].action);
+                chosen = Some(all[i].action);
             }
             y = ny + self.ui.px(4.0);
+        } else {
+            for (k, (label, tiles)) in TEND_TILES.iter().enumerate() {
+                self.ui
+                    .text(Vec2::new(area.x, y), 12.5, colors::TEXT_DIM, label);
+                y += self.ui.px(20.0);
+                let (ny, hit) = self.tile_grid(area, y, &format!("tend {k}"), tiles, cols, 62.0);
+                if let Some(i) = hit {
+                    chosen = Some(tiles[i].action);
+                }
+                y = ny + self.ui.px(4.0);
+            }
         }
-        // The damper: how freely air goes up the chimney.
+        // The damper: how freely air goes up the chimney. Under the tiles, or (tight) on
+        // the title's line, between it and the close button.
+        let (left, top, right) = if tight {
+            let px = |v| self.ui.px(v);
+            (area.x + px(140.0), area.y - px(42.0), px(44.0))
+        } else {
+            (area.x, y, self.ui.px(10.0))
+        };
         self.ui.text(
-            Vec2::new(area.x, y + self.ui.px(7.0)),
+            Vec2::new(left, top + self.ui.px(7.0)),
             13.5,
             colors::TEXT,
             "Damper",
         );
-        let lw = self.ui.px(80.0);
+        let lw = self.ui.px(if tight { 64.0 } else { 80.0 });
         let draft = self.world.air.draft;
         if let Some(v) = self.ui.slider(
             id("damper", 0),
             Rect::new(
-                area.x + lw,
-                y,
-                area.w - lw - self.ui.px(10.0),
+                left + lw,
+                top,
+                area.x + area.w - left - lw - right,
                 self.ui.px(30.0),
             ),
             draft,
         ) {
-            self.world.air.draft = v;
+            // Through the shared path, so everyone's damper moves.
+            let _ = self.exec(crate::share::Op::Quiet(Command::Damper { open: v }));
         }
         match chosen {
             Some(TileAction::Do(a)) => {
@@ -1391,12 +1485,15 @@ impl App {
         let chip_w = self.ui.px(150.0).min(area.w * 0.45);
         let slider_x = area.x + chip_w + self.ui.px(14.0);
         let slider_w = area.x + area.w - slider_x - self.ui.px(8.0);
+        // Changes to the mix are shared, once drawn.
+        let mut mixed = false;
         for (k, &(mood, on, volume, pace)) in layers.iter().enumerate() {
             let r = Rect::new(area.x, y, chip_w, self.ui.px(32.0));
             if self.ui.chip(id("mood", k as u32), r, mood.label(), on)
                 && let Ok(mut s) = self.synth.lock()
             {
                 s.music.toggle(mood);
+                mixed = true;
             }
             if on {
                 if let Some(v) = self.ui.slider(
@@ -1406,6 +1503,7 @@ impl App {
                 ) && let Ok(mut s) = self.synth.lock()
                 {
                     s.music.layers[k].volume = v;
+                    mixed = true;
                 }
                 y += self.ui.px(38.0);
                 self.ui.text(
@@ -1422,6 +1520,7 @@ impl App {
                 ) && let Ok(mut s) = self.synth.lock()
                 {
                     s.music.layers[k].pace = 0.5 + v;
+                    mixed = true;
                 }
                 y += self.ui.px(34.0);
             } else {
@@ -1457,6 +1556,9 @@ impl App {
             }
             y += self.ui.px(42.0);
         }
+        if mixed {
+            self.mix_changed();
+        }
     }
 
     fn draw_settings_panel(&mut self, size: Vec2) {
@@ -1468,12 +1570,33 @@ impl App {
             &["Auto", "Gentle", "Good", "Great", "Best"],
             &["Off", "30 min", "1 hour", "2 hours"],
         ];
+        // Outdoors, when it is: sunrise to night.
+        let outdoors = self.world.site.outdoors();
+        let times_of_day: Vec<String> = TimeOfDay::ALL
+            .iter()
+            .map(|t| t.label().to_string())
+            .collect();
         let mut h = 34.0 + 8.0;
         for g in groups {
             h += 19.0 + self.chip_rows_height(w, &strings(g)) + 4.0;
         }
+        if outdoors {
+            h += 19.0 + self.chip_rows_height(w, &times_of_day) + 4.0;
+        }
         let area = self.panel_card(size, h, "Settings");
         let mut y = area.y;
+        if outdoors {
+            let now = self.world.settings.time_of_day;
+            let sel = TimeOfDay::ALL.iter().position(|t| *t == now);
+            let (ny, hit) =
+                self.choice_group(area, y, "Time of day", "time of day", &times_of_day, sel);
+            if let Some(k) = hit {
+                let _ = self.apply(&Command::TimeOfDay {
+                    at: TimeOfDay::ALL[k],
+                });
+            }
+            y = ny + self.ui.px(4.0);
+        }
         let speeds = [1.0f32, 10.0, 60.0];
         let sel = speeds
             .iter()

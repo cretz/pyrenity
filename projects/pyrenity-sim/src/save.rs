@@ -11,7 +11,7 @@ use crate::log::{Cell, Log, Shape};
 use crate::wood::Wood;
 
 const MAGIC: &[u8; 4] = b"PYR1";
-const VERSION: u16 = 4;
+const VERSION: u16 = 5;
 
 struct Writer(Vec<u8>);
 
@@ -163,6 +163,8 @@ impl World {
             w.f32(t.scale);
         }
         w.u8(self.settings.treats_real_time as u8);
+        // Version 5: the time of day.
+        w.u8(self.settings.time_of_day.index() as u8);
         w.0
     }
 
@@ -290,6 +292,10 @@ impl World {
                 t.burnt = 1.0 - t.fuel / t.fuel0;
             }
             world.settings.treats_real_time = r.u8()? != 0;
+        }
+        if version >= 5 {
+            world.settings.time_of_day =
+                crate::site::TimeOfDay::from_index(r.u8()? as u32).unwrap_or_default();
         }
         Ok(world)
     }

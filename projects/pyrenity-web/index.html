@@ -29,11 +29,61 @@
 
     <div id="note-dialog" class="card hidden">
       <h1>Write a note</h1>
-      <p class="soft">A worry to let go of, a wish, or a thank you. It burns away, and nothing is kept or sent anywhere.</p>
+      <p class="soft">A worry to let go of, a wish, or a thank you. <span id="note-private">It burns away, and nothing is kept or sent anywhere.</span></p>
       <textarea id="note-text" rows="5" maxlength="400" placeholder="Dear fire..."></textarea>
       <div class="row">
         <button id="note-cancel">Never mind</button>
         <button id="note-burn" class="primary">Done</button>
+      </div>
+    </div>
+
+    <button id="share-pill" class="hidden"></button>
+
+    <div id="share-dialog" class="card hidden">
+      <div id="share-offer">
+        <h1>Share this fire</h1>
+        <p class="soft">
+          Friends and family can sit by this fire with you, on their own phones, tablets or computers, and tend it
+          too. Everyone sees everything done to it, including photos and notes you burn.
+        </p>
+        <p class="soft">Only people you give the link to can join. You can stop sharing at any time.</p>
+        <div class="row">
+          <button id="share-cancel">Not now</button>
+          <button id="share-start" class="primary">Share it</button>
+        </div>
+      </div>
+      <div id="share-hosting" class="hidden">
+        <h1>Your fire is shared</h1>
+        <p class="soft">Scan this, or send the link. Photos and notes burned here are seen by everyone.</p>
+        <div id="share-qr"></div>
+        <div id="share-code"></div>
+        <p id="share-people" class="soft"></p>
+        <div class="row">
+          <button id="share-stop">Stop sharing</button>
+          <button id="share-send">Send link</button>
+          <button id="share-close" class="primary">Done</button>
+        </div>
+      </div>
+      <div id="share-guest" class="hidden">
+        <h1 id="share-guest-title">At a shared fire</h1>
+        <p id="share-guest-people" class="soft"></p>
+        <p class="soft">Your own fire is kept, and comes back when you leave.</p>
+        <div class="row">
+          <button id="share-leave">Leave</button>
+          <button id="share-guest-close" class="primary">Stay</button>
+        </div>
+      </div>
+      <div id="share-invite" class="hidden">
+        <h1>Join a shared fire?</h1>
+        <p class="soft">
+          Someone has shared their fire with you. You'll sit by it together and can tend it too, and you'll see any
+          photos or notes burned there.
+        </p>
+        <p class="soft">Your own fire is kept, and comes back when you leave.</p>
+        <div class="row">
+          <button id="share-invite-no">Not now</button>
+          <button id="share-invite-yes" class="primary">Join</button>
+        </div>
       </div>
     </div>
 

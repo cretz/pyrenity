@@ -133,6 +133,49 @@ button.primary {
   color: #2d160a;
 }
 
+#share-dialog {
+  width: min(400px, 86vw);
+  /* A phone on its side: everything stays reachable. */
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  box-sizing: border-box;
+}
+
+#share-dialog .row {
+  flex-wrap: wrap;
+}
+
+#share-qr {
+  display: flex;
+  justify-content: center;
+  margin: 6px 0 10px;
+}
+
+#share-qr svg {
+  width: min(220px, 60vw, 45dvh);
+  height: auto;
+  border-radius: 10px;
+}
+
+#share-code {
+  font-size: 22px;
+  letter-spacing: 0.08em;
+  color: #f3c48f;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+#share-pill {
+  position: fixed;
+  left: max(14px, env(safe-area-inset-left));
+  top: max(14px, env(safe-area-inset-top));
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: rgba(40, 24, 14, 0.78);
+  color: #f3c48f;
+  font-size: 14px;
+}
+
 #debug {
   position: fixed;
   left: 10px;

@@ -1,4 +1,5 @@
 import init, { Web } from "../pkg/pyrenity_web.js";
+import { codeFromLink, Sharing } from "./share";
 
 const query = new URLSearchParams(location.search);
 const debug = query.has("debug");
@@ -7,7 +8,17 @@ declare global {
   /** Which build this is, from vite.config.ts. */
   const __BUILD__: string;
   interface Window {
-    pyrenity?: { web: Web; cmd: (line: string) => string };
+    pyrenity?: {
+      web: Web;
+      cmd: (line: string) => string;
+      /** Sharing, for scripts and tests: start (as host), join a code, stop, status. */
+      share: {
+        start: () => { code: string; link: string };
+        join: (code: string) => void;
+        stop: () => void;
+        status: () => { role: string; code: string; link: string; people: number; joined: boolean; fire: unknown };
+      };
+    };
   }
 }
 
@@ -112,7 +123,11 @@ async function main() {
   const savedAt = Number(store?.getItem(FIRE_AT_KEY) ?? 0);
   const away = savedAt > 0 ? (Date.now() - savedAt) / 1000 : 0;
   if (!(saved && web.load_text(saved, away))) web.command("start");
+  // At someone else's shared fire, this device's own fire is kept as it was.
+  let guest = false;
+  let joinedAt = 0;
   const keepFire = () => {
+    if (guest) return;
     try {
       store?.setItem(FIRE_KEY, web.save_text());
       store?.setItem(FIRE_AT_KEY, String(Date.now()));
@@ -125,8 +140,134 @@ async function main() {
     if (document.hidden) keepFire();
   });
   addEventListener("pagehide", keepFire);
-  window.pyrenity = { web, cmd: (line) => web.command(line) };
   keepAwake();
+  let last = performance.now();
+
+  // Sharing: the fire with other devices, if the person chooses.
+  const pill = $("share-pill");
+  const shareDialog = $("share-dialog");
+  const panes = ["share-offer", "share-hosting", "share-guest", "share-invite"];
+  const showPane = (name: string | null) => {
+    for (const p of panes) $(p).classList.toggle("hidden", p !== name);
+    shareDialog.classList.toggle("hidden", name === null);
+  };
+  const say = (text: string) => web.command(`message ${text}`);
+  const peopleText = (n: number) => (n <= 1 ? "No one else is here yet." : n === 2 ? "1 other here." : `${n - 1} others here.`);
+  const sharing: Sharing = new Sharing(web, {
+    beforeJoin: () => {
+      keepFire();
+      guest = true;
+      joinedAt = Date.now();
+    },
+    afterLeave: () => {
+      guest = false;
+      // Kept exactly here, or (after a reload while away) as last saved.
+      if (joinedAt > 0 && web.restore_own((Date.now() - joinedAt) / 1000)) return;
+      const mine = store?.getItem(FIRE_KEY);
+      const at = Number(store?.getItem(FIRE_AT_KEY) ?? 0);
+      const gone = at > 0 ? (Date.now() - at) / 1000 : 0;
+      if (!(mine && web.load_text(mine, gone))) web.command("start");
+    },
+    note: say,
+    changed: () => refreshShare(),
+  });
+  const refreshShare = () => {
+    const role = sharing.role;
+    pill.classList.toggle("hidden", role === "none");
+    if (role === "host") {
+      pill.textContent = sharing.people > 1 ? `Shared · ${sharing.people} here` : "Shared";
+      $("share-people").textContent = peopleText(sharing.people);
+      $("share-code").textContent = sharing.code;
+    } else if (role === "guest") {
+      pill.textContent = sharing.joined ? `Shared fire · ${sharing.people} here` : "Joining...";
+      $("share-guest-title").textContent = sharing.joined ? "At a shared fire" : "Joining a shared fire...";
+      $("share-guest-people").textContent = sharing.joined ? peopleText(sharing.people) : "";
+    }
+  };
+  const openShare = () => {
+    if (sharing.role === "host") {
+      $("share-qr").innerHTML = sharing.qr();
+      refreshShare();
+      showPane("share-hosting");
+    } else if (sharing.role === "guest") {
+      refreshShare();
+      showPane("share-guest");
+    } else {
+      showPane("share-offer");
+    }
+  };
+  web.set_can_share(true);
+  pill.addEventListener("click", openShare);
+  $("share-cancel").addEventListener("click", () => showPane(null));
+  $("share-start").addEventListener("click", () => {
+    sharing.start();
+    openShare();
+  });
+  $("share-close").addEventListener("click", () => showPane(null));
+  $("share-stop").addEventListener("click", () => {
+    sharing.stop();
+    showPane(null);
+    say("Your fire is yours alone again.");
+  });
+  const sendButton = $("share-send");
+  sendButton.addEventListener("click", async () => {
+    const link = sharing.link;
+    try {
+      if (navigator.share) await navigator.share({ title: "Sit by my fire", url: link });
+      else {
+        await navigator.clipboard.writeText(link);
+        sendButton.textContent = "Copied";
+        setTimeout(() => (sendButton.textContent = "Send link"), 2000);
+      }
+    } catch {
+      // Cancelled, or not allowed.
+    }
+  });
+  $("share-leave").addEventListener("click", () => {
+    sharing.stop();
+    showPane(null);
+  });
+  $("share-guest-close").addEventListener("click", () => showPane(null));
+  // A link to someone's fire: ask first, never join on its own. A tab that was sharing before it reloaded goes
+  // on as it was.
+  const invited = codeFromLink(location.hash);
+  if (!invited) sharing.resume();
+  if (invited) {
+    history.replaceState(null, "", location.pathname + location.search);
+    showPane("share-invite");
+    $("share-invite-no").addEventListener("click", () => showPane(null));
+    $("share-invite-yes").addEventListener("click", () => {
+      showPane(null);
+      sharing.join(invited);
+    });
+  }
+  // A host out of sight keeps its fire going for the others.
+  setInterval(() => {
+    if (!document.hidden || sharing.role !== "host") return;
+    const now = performance.now();
+    web.tick(Math.min((now - last) / 1000, 1));
+    last = now;
+    sharing.pump();
+  }, 250);
+  setInterval(refreshShare, 1000);
+
+  window.pyrenity = {
+    web,
+    cmd: (line) => web.command(line),
+    share: {
+      start: () => sharing.start(),
+      join: (code) => sharing.join(code),
+      stop: () => sharing.stop(),
+      status: () => ({
+        role: sharing.role,
+        code: sharing.code,
+        link: sharing.link,
+        people: sharing.people,
+        joined: sharing.joined,
+        fire: JSON.parse(web.share_status()),
+      }),
+    },
+  };
 
   if (debug) {
     const box = $("debug");
@@ -215,7 +356,7 @@ async function main() {
   );
 
   // Photos are read here, in the page, and handed over as pixels. They never leave the
-  // device.
+  // device, unless the fire is shared: then everyone at it sees the photo burn.
   const photoInput = $<HTMLInputElement>("photo-input");
   photoInput.addEventListener("change", async () => {
     const file = photoInput.files?.[0];
@@ -245,8 +386,13 @@ async function main() {
     for (const ask of asks.split("\n")) {
       if (ask === "photo") photoInput.click();
       if (ask === "fullscreen") toggleFullScreen(web);
+      if (ask === "share") openShare();
       if (ask.startsWith("open ")) window.open(ask.slice(5), "_blank", "noopener");
       if (ask === "note") {
+        $("note-private").textContent =
+          sharing.role === "none"
+            ? "It burns away, and nothing is kept or sent anywhere."
+            : "It burns away for everyone at this shared fire, and nothing is kept.";
         noteDialog.classList.remove("hidden");
         noteText.focus();
       }
@@ -285,7 +431,6 @@ async function main() {
     else wake();
   });
 
-  let last = performance.now();
   let first = true;
   const tick = (now: number) => {
     const dt = Math.min((now - last) / 1000, 0.1);
@@ -296,6 +441,7 @@ async function main() {
       canvas.height = h;
     }
     web.frame(dt, w, h);
+    sharing.pump();
     answer();
     if (first) {
       first = false;
