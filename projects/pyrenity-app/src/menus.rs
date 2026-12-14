@@ -50,7 +50,6 @@ pub struct Menus {
     pub wood: Wood,
     pub requests: Vec<HostRequest>,
     /// Seconds of bellows left.
-    pub bellows: f32,
     /// Quality picked by hand, or None for automatic.
     pub quality: Option<u32>,
     /// Sleep timer: seconds left.
@@ -74,7 +73,6 @@ impl Default for Menus {
             layout: Layout::Teepee,
             wood: Wood::Oak,
             requests: Vec::new(),
-            bellows: 0.0,
             quality: None,
             sleep: None,
             message: None,
@@ -301,12 +299,6 @@ impl App {
     }
 
     fn tick_menus(&mut self, dt: f32) {
-        if self.menus.bellows > 0.0 {
-            self.menus.bellows -= dt;
-            if self.menus.bellows <= 0.0 {
-                self.quiet(Command::BellowsStop);
-            }
-        }
         if let Some((_, left)) = &mut self.menus.message {
             *left -= dt;
             if *left <= 0.0 {
@@ -629,10 +621,11 @@ impl App {
         name: &str,
         tiles: &[TileDef],
         cols: usize,
+        tile_pt: f32,
     ) -> (f32, Option<usize>) {
         let gap = self.ui.px(8.0);
         let w = (area.w - gap * (cols as f32 - 1.0)) / cols as f32;
-        let h = self.ui.px(62.0);
+        let h = self.ui.px(tile_pt);
         let mut hit = None;
         for (k, t) in tiles.iter().enumerate() {
             let (cx, cy) = (k % cols, k / cols);
@@ -699,8 +692,19 @@ impl App {
             (inner - gap * (n - sections) as f32 - between * (sections - 1) as f32) / n as f32;
         let one_row = short && row_tile >= self.ui.px(74.0);
         let grid_cols = (((inner + gap) / (self.ui.px(74.0) + gap)) as usize).clamp(3, n);
+        // Shorter still (the smallest phones on their side): the damper goes up beside the
+        // title, and the tiles shrink to fit.
+        let grid_rows = n.div_ceil(grid_cols) as f32;
+        let tight = short && !one_row && 34.0 + grid_rows * 70.0 + 4.0 + 44.0 > room;
+        let tile_pt = if tight {
+            ((room - 60.0) / grid_rows - 8.0).clamp(36.0, 62.0)
+        } else {
+            62.0
+        };
         let (w, h) = if one_row {
             (wide, 34.0 + 20.0 + 70.0 + 4.0 + 44.0)
+        } else if tight {
+            (wide, room)
         } else if short {
             (
                 wide,
@@ -725,6 +729,7 @@ impl App {
                     &format!("tend {k}"),
                     tiles,
                     tiles.len(),
+                    62.0,
                 );
                 if let Some(i) = hit {
                     chosen = Some(tiles[i].action);
@@ -738,7 +743,7 @@ impl App {
                 .iter()
                 .flat_map(|(_, t)| t.iter().copied())
                 .collect();
-            let (ny, hit) = self.tile_grid(area, y, "tend all", &all, grid_cols);
+            let (ny, hit) = self.tile_grid(area, y, "tend all", &all, grid_cols, tile_pt);
             if let Some(i) = hit {
                 chosen = Some(all[i].action);
             }
@@ -748,28 +753,35 @@ impl App {
                 self.ui
                     .text(Vec2::new(area.x, y), 12.5, colors::TEXT_DIM, label);
                 y += self.ui.px(20.0);
-                let (ny, hit) = self.tile_grid(area, y, &format!("tend {k}"), tiles, cols);
+                let (ny, hit) = self.tile_grid(area, y, &format!("tend {k}"), tiles, cols, 62.0);
                 if let Some(i) = hit {
                     chosen = Some(tiles[i].action);
                 }
                 y = ny + self.ui.px(4.0);
             }
         }
-        // The damper: how freely air goes up the chimney.
+        // The damper: how freely air goes up the chimney. Under the tiles, or (tight) on
+        // the title's line, between it and the close button.
+        let (left, top, right) = if tight {
+            let px = |v| self.ui.px(v);
+            (area.x + px(140.0), area.y - px(42.0), px(44.0))
+        } else {
+            (area.x, y, self.ui.px(10.0))
+        };
         self.ui.text(
-            Vec2::new(area.x, y + self.ui.px(7.0)),
+            Vec2::new(left, top + self.ui.px(7.0)),
             13.5,
             colors::TEXT,
             "Damper",
         );
-        let lw = self.ui.px(80.0);
+        let lw = self.ui.px(if tight { 64.0 } else { 80.0 });
         let draft = self.world.air.draft;
         if let Some(v) = self.ui.slider(
             id("damper", 0),
             Rect::new(
-                area.x + lw,
-                y,
-                area.w - lw - self.ui.px(10.0),
+                left + lw,
+                top,
+                area.x + area.w - left - lw - right,
                 self.ui.px(30.0),
             ),
             draft,

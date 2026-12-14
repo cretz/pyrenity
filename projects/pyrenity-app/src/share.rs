@@ -27,7 +27,7 @@ use crate::music::Mix;
 use crate::paper::Picture;
 
 /// Changes when devices on different versions could not share a fire.
-pub const PROTOCOL: u32 = 4;
+pub const PROTOCOL: u32 = 5;
 /// Steps ahead a change is set for, so it reaches everyone before it is due (150 ms).
 pub const LEAD: u64 = 9;
 /// Steps between fingerprints (two seconds).
@@ -502,10 +502,12 @@ impl App {
                 }
             }
             Msg::Ask(op) if s.host => {
-                // Joining is the host's to decide, and a picture must be whole.
+                // Joining is the host's to decide, a picture must be whole, and numbers
+                // in reason (one huge one could stall every device).
                 let ok = match &op {
                     Op::Join { .. } => false,
-                    Op::Sheet { picture, .. } => picture.valid(),
+                    Op::Sheet { cmd, picture } => picture.valid() && cmd.sane(),
+                    Op::Do(cmd) | Op::Quiet(cmd) => cmd.sane(),
                     _ => true,
                 };
                 if ok {

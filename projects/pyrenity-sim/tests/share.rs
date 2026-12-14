@@ -54,6 +54,7 @@ fn commands_at(step: u64, w: &World) -> Vec<Command> {
             at: Vec3::new(0.0, 0.08, 0.05),
             dir: Vec3::NEG_Z,
             power: 0.8,
+            secs: 10.0,
         }],
         520 => vec![Command::BellowsStop, Command::AutoTend { on: true }],
         _ => Vec::new(),
@@ -120,4 +121,39 @@ fn the_clock_runs_on_through_a_clear() {
         site: pyrenity_sim::site::Site::Campfire,
     });
     assert_eq!(w.steps, 50);
+}
+
+/// What another device asks for must be in reason: a fire built a near endless time ago
+/// would never finish building. And a bellows puff ends by itself.
+#[test]
+fn asks_in_reason() {
+    let build = |warm| Command::Build {
+        layout: Layout::Classic,
+        wood: Wood::Oak,
+        warm: Some(warm),
+    };
+    assert!(build(1200.0).sane());
+    assert!(!build(33_554_432.0).sane());
+    assert!(!build(f32::INFINITY).sane());
+    assert!(!Command::Damper { open: f32::NAN }.sane());
+    assert!(
+        !Command::Light {
+            at: Vec3::new(1e9, 0.0, 0.0)
+        }
+        .sane()
+    );
+
+    let mut w = World::new(3);
+    w.apply(&Command::Bellows {
+        at: Vec3::new(0.0, 0.08, 0.05),
+        dir: Vec3::NEG_Z,
+        power: 1.0,
+        secs: 0.5,
+    })
+    .unwrap();
+    assert!(w.air.blow.is_some());
+    for _ in 0..40 {
+        w.step();
+    }
+    assert!(w.air.blow.is_none(), "the puff never ended");
 }

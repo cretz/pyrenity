@@ -53,11 +53,43 @@ export function codeFromLink(hash: string): string | null {
   return m ? m[1].toLowerCase() : null;
 }
 
-async function squeeze(bytes: Uint8Array, out: boolean): Promise<Uint8Array> {
-  const stream = new Blob([bytes as BlobPart])
-    .stream()
-    .pipeThrough(out ? new CompressionStream("deflate-raw") : new DecompressionStream("deflate-raw"));
+/** The most a squeezed message may open up to: a whole fire with its photos is far less. */
+const MOST_UNSQUEEZED = 64 * 1024 * 1024;
+
+async function squeeze(bytes: Uint8Array): Promise<Uint8Array> {
+  const stream = new Blob([bytes as BlobPart]).stream().pipeThrough(new CompressionStream("deflate-raw"));
   return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+/** Opens a squeezed message, or null if it is broken or opens up too big (from someone up to no good). */
+async function unsqueeze(bytes: Uint8Array): Promise<Uint8Array | null> {
+  const reader = new Blob([bytes as BlobPart])
+    .stream()
+    .pipeThrough(new DecompressionStream("deflate-raw"))
+    .getReader();
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MOST_UNSQUEEZED) {
+        void reader.cancel().catch(() => {});
+        return null;
+      }
+      parts.push(value);
+    }
+  } catch {
+    return null;
+  }
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.byteLength;
+  }
+  return out;
 }
 
 /** One peer's incoming messages, put back in order and handled one at a time. */
@@ -91,7 +123,11 @@ export class Sharing {
   ) {}
 
   get link(): string {
-    return this.code ? `${location.origin}${location.pathname}#join=${this.code}` : "";
+    if (!this.code) return "";
+    // Relays set for testing go along, so whoever opens the link looks in the same place.
+    const relays = new URLSearchParams(location.search).get("relays");
+    const query = relays ? `?${new URLSearchParams({ relays })}` : "";
+    return `${location.origin}${location.pathname}${query}#join=${this.code}`;
   }
 
   /** Everyone at the fire, this device included. */
@@ -322,8 +358,8 @@ export class Sharing {
       box.chain = box.chain.then(async () => {
         const squeezed = msg[4] === 1;
         const body = msg.subarray(5);
-        const bytes = squeezed ? await squeeze(body, false) : body;
-        if (this.numbers.get(peerId) === from) this.web.share_receive(from, bytes);
+        const bytes = squeezed ? await unsqueeze(body) : body;
+        if (bytes && this.numbers.get(peerId) === from) this.web.share_receive(from, bytes);
       });
     }
   }
@@ -333,7 +369,7 @@ export class Sharing {
     this.outSeq.set(peerId, seq + 1);
     const chain = (this.outChain.get(peerId) ?? Promise.resolve()).then(async () => {
       const squeeze_ = bytes.byteLength > SQUEEZE_OVER;
-      const body = squeeze_ ? await squeeze(bytes, true) : bytes;
+      const body = squeeze_ ? await squeeze(bytes) : bytes;
       const msg = new Uint8Array(5 + body.byteLength);
       new DataView(msg.buffer).setUint32(0, seq, true);
       msg[4] = squeeze_ ? 1 : 0;

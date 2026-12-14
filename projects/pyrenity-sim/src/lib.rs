@@ -212,6 +212,12 @@ impl World {
     /// fire burns a tick. Returns whether it burned. Two fires given the same commands at
     /// the same steps stay the same, step for step (a shared fire relies on it).
     pub fn step(&mut self) -> bool {
+        if self.air.blow.is_some() {
+            self.air.blow_left -= MOTION_STEP;
+            if self.air.blow_left <= 0.0 {
+                self.air.blow = None;
+            }
+        }
         self.step_motion(MOTION_STEP);
         self.steps += 1;
         if self.steps.is_multiple_of(STEPS_PER_TICK) {

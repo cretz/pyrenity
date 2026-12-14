@@ -1367,8 +1367,8 @@ impl App {
                     at: at + Vec3::new(0.0, 0.03, 0.07),
                     dir: Vec3::new(0.0, -0.1, -1.0),
                     power: 1.0,
+                    secs: 3.0,
                 });
-                self.menus.bellows = 3.0;
             }
             Action::Salt => {
                 let Some(at) = spot else { return };

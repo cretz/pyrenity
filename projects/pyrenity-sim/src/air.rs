@@ -46,6 +46,8 @@ pub struct Air {
     pub draft: f32,
     /// Extra air blown in by the bellows: where and how hard (0 to 1).
     pub blow: Option<(Vec3, Vec3, f32)>,
+    /// Seconds the bellows go on blowing.
+    pub blow_left: f32,
     /// Out in the open: air comes in from every side, not just the firebox's front.
     pub open: bool,
 }
@@ -94,6 +96,7 @@ impl Default for Air {
             radiant: vec![[0.0; 6]; RX * RY * RZ],
             draft: 0.7,
             blow: None,
+            blow_left: 0.0,
             open: false,
         }
     }
