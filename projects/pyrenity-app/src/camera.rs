@@ -116,6 +116,16 @@ pub struct Rig {
 }
 
 impl Rig {
+    /// Numbers a camera can use (one from another device is checked with this).
+    pub fn sane(&self) -> bool {
+        self.target.is_finite()
+            && self.target.abs().max_element() <= 20.0
+            && self.yaw.is_finite()
+            && self.pitch.is_finite()
+            && (0.01..=50.0).contains(&self.dist)
+            && (0.05..=3.0).contains(&self.fov_y)
+    }
+
     /// The rig that gives this camera.
     pub fn from_camera(c: &Camera, site: pyrenity_sim::site::Site) -> Rig {
         let d = c.eye - c.target;

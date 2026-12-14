@@ -155,8 +155,8 @@ impl App {
                 } else {
                     let at = Vec3::new(num(words, 1)?, num(words, 2)?, num(words, 3)?);
                     let dir = Vec3::new(num(words, 4)?, num(words, 5)?, num(words, 6)?);
-                    // Seconds, else until `bellows off` (well, an hour).
-                    let secs = num(words, 8).unwrap_or(3600.0);
+                    // Seconds, else the longest a shared fire allows (or until `bellows off`).
+                    let secs = num(words, 8).unwrap_or(pyrenity_sim::command::LONGEST_PUFF);
                     self.apply(&Command::Bellows {
                         at,
                         dir,

@@ -564,6 +564,10 @@ impl App {
                 self.play_mix(&mix);
             }
             Msg::View { view, mine } => {
+                // A view that would break the camera is let go.
+                if view.is_some_and(|v| !v.sane()) {
+                    return;
+                }
                 if s.host {
                     s.send(To::Peer(from), &Msg::View { view, mine });
                     s.send(To::Others(from), &Msg::View { view, mine: 0 });
